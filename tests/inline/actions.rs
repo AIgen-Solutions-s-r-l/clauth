@@ -20573,9 +20573,9 @@ fn capture_current_login_decides_activation_off_the_fresh_marker() {
 
 /// Every `save_app_state(` call under `src/` is pinned to its file: only
 /// `profile.rs` (the fresh-save helper's two internal calls), `actions.rs` (the
-/// fresh-read save legs, the first-account create's refusal leg that keeps a
-/// refused create registered included) and `testutil.rs` (fixtures) may save
-/// whole state. A call anywhere else — a TUI site reverting to
+/// fresh-read save legs, the chain edits, the first-account create's refusal leg
+/// that keeps a refused create registered included) and `testutil.rs` (fixtures)
+/// may save whole state. A call anywhere else — a TUI site reverting to
 /// `save_app_state(&cfg.state)` included — reds here. A call spelled through a
 /// `use .. as` alias is the known residual, as in the keychain-budget scan.
 #[test]
@@ -20614,7 +20614,7 @@ fn every_save_app_state_call_under_src_is_a_known_site() {
     assert_eq!(
         sites,
         std::collections::BTreeMap::from([
-            ("actions.rs".to_string(), 16),
+            ("actions.rs".to_string(), 19),
             ("profile.rs".to_string(), 2),
             ("testutil.rs".to_string(), 4),
         ]),
