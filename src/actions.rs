@@ -6927,10 +6927,7 @@ pub(crate) fn chain_add(names: &[String], at: Option<usize>) -> Result<ChainList
         let mut state = load_fresh_state(held)?;
         let named = resolve_named(&state, names)?;
         let current = resolve_chain(&state.fallback_chain, &state.profiles);
-        let fresh: Vec<ProfileName> = named
-            .into_iter()
-            .filter(|n| !current.contains(n))
-            .collect();
+        let fresh: Vec<ProfileName> = named.into_iter().filter(|n| !current.contains(n)).collect();
         for name in &fresh {
             if crate::profile::read_profile(name)?.is_disabled() {
                 bail!(chain_refusal(

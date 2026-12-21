@@ -786,8 +786,7 @@ fn chain_verbs_parse_their_arguments() {
         panic!("must parse");
     };
     assert_eq!(cmd, Some(ChainCommand::List { json: true }));
-    let Command::Chain { cmd } = command(&["chain", "add", "a", "b", "--at", "2", "--json"])
-    else {
+    let Command::Chain { cmd } = command(&["chain", "add", "a", "b", "--at", "2", "--json"]) else {
         panic!("must parse");
     };
     assert_eq!(
@@ -833,7 +832,8 @@ fn chain_walk_order_takes_no_mode_or_one_known_mode() {
             json: false,
         })
     );
-    let Command::Chain { cmd } = command(&["chain", "walk-order", "most-weekly-headroom", "--json"])
+    let Command::Chain { cmd } =
+        command(&["chain", "walk-order", "most-weekly-headroom", "--json"])
     else {
         panic!("must parse");
     };
@@ -845,7 +845,10 @@ fn chain_walk_order_takes_no_mode_or_one_known_mode() {
         })
     );
     assert_eq!(parse_exit_code(&["chain", "walk-order", "sideways"]), 2);
-    assert_eq!(parse_exit_code(&["chain", "walk-order", "chain", "chain"]), 2);
+    assert_eq!(
+        parse_exit_code(&["chain", "walk-order", "chain", "chain"]),
+        2
+    );
 }
 
 #[test]
