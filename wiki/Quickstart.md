@@ -68,7 +68,7 @@ Without `--pid`, `clauth which --json` carries `tps`: `speed` (float or `null`) 
 | `clauth <profile>` | | switch to that profile and exit — deprecated, use `clauth switch <name>`; a codex name moves the codex active marker instead ([Codex](Codex#switch)) |
 | `clauth start <profile> [claude args…]` | `--isolated`, `--with-fallback`, `--explain` (`--json`) | run `claude` under that profile's own config dir; a codex profile runs `codex` under its own `CODEX_HOME` instead, and `--with-fallback` is refused there ([Codex](Codex#run)) |
 | `clauth start --auto [claude args…]` | `--isolated`, `--with-fallback`, `--explain` (`--json`) | start on the fallback-chain member with headroom for the models the session will run, taken in your `walk_order` |
-| `clauth login <profile>` | `--base-url`, `--api-key`, `--setup-token`, `--yes`, `--model` | add an account, or re-authenticate one in place; a proxy account re-authenticates only with `--proxy` |
+| `clauth login <profile>` | `--base-url`, `--api-key`, `--setup-token`, `--yes`, `--model`, `--no-browser`, `--json` | add an account, or re-authenticate one in place; a proxy account re-authenticates only with `--proxy` |
 | `clauth login <profile> --proxy <service>` | `--model` | add an account on an enabled clauth proxy through the proxy's own login, or log that account in again; clauth keeps the proxy's inference key as the account's api key, never the upstream credential ([below](Quickstart#rules-worth-knowing)) |
 | `clauth login <profile> --codex` | `--browser` | adopt the `codex login` in your `~/.codex` as a codex profile; `--browser` mints a fresh ChatGPT login in the browser instead and leaves `~/.codex` alone ([Codex](Codex#add-an-account)) |
 | `clauth capture <profile>` | `--new` | save the login Claude Code is using now as a new profile; the first one becomes the active account. A login that looks like a saved account's (Claude Code last signed in as it, but its tokens are newer than that account's copy) is refused with the account named: `clauth capture <that account>` saves the newer login into it, `--new` keeps it as a new profile |
@@ -147,6 +147,25 @@ Without `--pid`, `clauth which --json` carries `tps`: `speed` (float or `null`) 
   - It is Claude Code's own "Browser didn't open?" path, so it mints exactly what a browser login mints: usage polling, plan tier, and `rolling-token` all work.
   - The Setup tab's login modal has the same: <kbd>c</kbd> copies the link for another device to your local clipboard through the terminal (OSC 52), <kbd>p</kbd> turns its row into a code field: type or paste the code, <kbd>⏎</kbd> submits, <kbd>esc</kbd> brings the row back.
   - A non-TTY stdin is read as one line, for a driver that takes the link off stdout and feeds the code back to the same process; EOF just leaves the browser door open. The code is bound to that process, so it cannot be piped in from an earlier run.
+- **`login --no-browser`** opens no browser on this machine: the link prints under `Open the url below on any device to sign in`, and the pasted code is the only way in. A piped stdin that ends, a blank line or a refused paste ends the login with one error line and exit 1 rather than waiting.
+- **`login --json`** is the browser login for a program to drive. Stdout carries newline-delimited JSON events and nothing else, one object per line, flushed as each is written; stdin takes `code#state` lines. It never prompts (a re-login proceeds as it does from a piped stdin), and after a refused line it keeps reading until a line is accepted or stdin ends. Diagnostics may still reach stderr. It combines with `--no-browser` and `--model`; with `--setup-token`, `--codex`, `--proxy`, `--base-url` or `--api-key` it is a usage error (exit 2), and so is `--no-browser`. A profile whose login is another route (an Alibaba console login) ends in `failed` rather than in that route's prose.
+
+  ```json
+  {"event":"started","schema":1,"profile":"alice","reauth":true}
+  {"event":"link","url":"https://claude.com/cai/oauth/authorize?...","state":"..."}
+  {"event":"waiting_for_code"}
+  {"event":"code_rejected","reason":"missing_state","message":"invalid code; paste the code again including the #"}
+  {"event":"done","profile":"alice","reauth":true,"plan":"Max"}
+  ```
+
+  - `started`: the name is valid and the route known; `reauth` is true for an existing profile.
+  - `link`: `url` is the link to open on any device, `state` this login's `state`, so a driver can check that a code belongs to it.
+  - `waiting_for_code`: stdin is being read.
+  - `code_rejected`: a line refused before any request. `reason` is `empty`, `too_long` (over 4096 bytes), `missing_state` (no `#`, or an empty half beside it) or `state_mismatch` (another login's code).
+  - `done`: the profile is written, exit 0. `plan` is the tier as `status.json` spells it (`Max`, `Pro`, ...), or `null`.
+  - `failed`: the login did not land, exit 1. `reason` is `no_code` (stdin ended with no accepted code under `--no-browser`), `exchange_refused` (the token endpoint refused the code), `canceled` (the consent screen declined, or SIGINT/SIGTERM), `refused` (refused before the flow: an invalid name, a proxy account, a leftover login, a console-login profile) or `error`; `message` is the line the prose login prints.
+  - Exactly one `done` or `failed` is the last line, whatever happens after `started`; a name refused before `started` is a lone `failed`. Argument errors stay plain usage errors.
+  - No event, message or stderr line carries the pasted code, the PKCE verifier, a token, or any hash or prefix of one ([Security](Security#machine-driven-logins)).
 - **`login --setup-token`** captures a `claude setup-token` mint (echo-off, or piped on stdin) as the profile's long-lived login.
   - That token never races clauth's refresher. It engages only for a genuinely long-lived token; a rotating pair pasted here is ignored and called out on the card.
   - Alone it gives `/usage` nothing to read. Add an OAuth login beside it, or turn on the profile's `usage_probe`, which reads its usage with a 1-token request that may start the 5h window — a plan with no 5h limit has none to start ([Configuration](Configuration#account-types)).

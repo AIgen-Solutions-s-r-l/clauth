@@ -70,6 +70,12 @@ Where Claude Code reads its login from is platform-split, and assuming Linux beh
 
 macOS is why `clauth login` exists at all. Claude Code's own `/login` under a custom config dir writes only a per-config-dir Keychain item, leaving the profile's credentials file empty.
 
+## Machine-driven logins
+
+`clauth login <name> --json` reports the browser login as JSON events for a program that keeps accounts logged in on a headless machine ([Quickstart](Quickstart#rules-worth-knowing)). It changes how the login talks to its caller, not what it does: the same PKCE pair and `state`, the same redirects and token exchange, the same credential writes.
+
+The events carry the hosted link and its `state` (both already in the URL a person opens), the profile name and the plan tier. They never carry the pasted code, the PKCE verifier, the access or refresh token, or any hash or prefix of them, and neither does any `message`, stderr line or log line: a refused paste is named by its canned reason, never echoed, and the prose login's refresh-token hash summary is not printed in this mode. A pasted line is read through the same 4096-byte cap as the prose login's.
+
 ## Session isolation
 
 `clauth start <profile>` builds that session its own `CLAUDE_CONFIG_DIR` under the profile directory, so identity, settings, and billing caches never leak between accounts running at once. The tree is torn down when the session ends. `--isolated` goes further and drops your global memory, plugins, and hooks, keeping only the account's auth.
