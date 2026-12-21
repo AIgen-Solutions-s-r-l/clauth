@@ -110,7 +110,7 @@ fn bash_and_zsh_complete_a_profile_after_start_with_fallback() {
     );
     assert!(
         ZSH.contains(
-            r#""${words[2]}" == start ]] && (( ! ${#${(@)words[3,CURRENT-1]:#(--isolated|--with-fallback|--explain)}} ))"#
+            r#""${words[2]}" == start ]] && (( ! ${#${(@)words[3,CURRENT-1]:#(--isolated|--with-fallback|--explain|--json)}} ))"#
         ),
         "zsh's fourth-word profile arm must accept every flag that can precede a name",
     );
@@ -2691,4 +2691,53 @@ fn the_completions_card_reads_the_windows_path_from_the_env() {
     let card = detected_installed_script().expect("the card resolves the windows path");
     assert_eq!(card.shell, "bash");
     assert_eq!(card.state, ScriptState::Current);
+}
+
+/// `--json` is offered under `start`, and a profile name can still follow it
+/// after `--explain`.
+#[test]
+fn every_shell_completes_start_json_flag() {
+    assert!(BASH.contains("--isolated --with-fallback --auto --explain --json"));
+    assert!(ZSH.contains("'--json[with --explain, print the pick as JSON]'"));
+    assert!(FISH.contains("__fish_seen_subcommand_from start\" -a --json"));
+}
+
+#[cfg(unix)]
+#[test]
+fn every_shell_offers_profiles_after_start_explain_json() {
+    let lines = [
+        "clauth start --explain --json",
+        "clauth start --json --explain",
+    ];
+    for (shell, rosters) in [
+        ("bash", bash_rosters(&lines)),
+        (
+            "zsh",
+            if shell_runs("zsh") {
+                zsh_rosters(&lines)
+            } else {
+                Vec::new()
+            },
+        ),
+        (
+            "fish",
+            if shell_runs("fish") {
+                fish_rosters(&lines)
+            } else {
+                Vec::new()
+            },
+        ),
+    ] {
+        for (before, (codex, claude)) in lines.iter().zip(rosters) {
+            assert!(
+                claude && codex,
+                "{shell} at `{before} <TAB>` offers both rosters: (codex, claude) = ({codex}, {claude})"
+            );
+        }
+    }
+    // `--with-fallback` keeps the codex roster out.
+    assert_eq!(
+        bash_rosters(&["clauth start --with-fallback --explain --json"]),
+        [(false, true)]
+    );
 }

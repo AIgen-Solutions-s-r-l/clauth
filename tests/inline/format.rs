@@ -1526,3 +1526,39 @@ fn truncate_bounds_a_single_oversized_grapheme() {
 fn truncate_cuts_a_wide_glyph_with_a_sound_mark_by_drawn_cells() {
     assert_eq!(truncate(&"漢\u{ff9e}".repeat(10), 8), "漢\u{ff9e}...");
 }
+
+/// The `--explain --json` codes, one per block variant. A program matches on
+/// them and the wiki lists them, so each spelling is pinned.
+#[test]
+fn every_start_block_has_its_json_code() {
+    let cases = [
+        (StartBlock::Disabled, "disabled"),
+        (StartBlock::AuthBroken, "auth_broken"),
+        (StartBlock::LoggedOut, "logged_out"),
+        (StartBlock::Canceled, "canceled"),
+        (StartBlock::OrgRefused, "org_refused"),
+        (StartBlock::KickRejected, "kick_rejected"),
+        (StartBlock::NotOauth, "not_oauth"),
+        (StartBlock::WeeklySpent { monthly: true }, "weekly_spent"),
+        (
+            StartBlock::WeeklySoft {
+                pct: 90.0,
+                monthly: false,
+            },
+            "weekly_soft",
+        ),
+        (StartBlock::FiveHour { pct: 100.0 }, "five_hour"),
+        (
+            StartBlock::ScopedSpent {
+                label: "7d opus".to_owned(),
+                pct: 100.0,
+            },
+            "scoped_spent",
+        ),
+        (StartBlock::CreditCap, "credit_cap"),
+        (StartBlock::CreditRefused { at_ms: 0 }, "credit_refused"),
+    ];
+    for (block, code) in cases {
+        assert_eq!(start_block_code(&block), code);
+    }
+}

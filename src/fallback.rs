@@ -2634,6 +2634,28 @@ pub(crate) fn shared_demand(rows: &[StartCandidate]) -> Option<Vec<String>> {
 /// pick index, and the demand its pick/launch line prints.
 pub(crate) type StartPick = (ProfileName, Vec<StartCandidate>, Option<usize>, Vec<String>);
 
+/// The `--auto` refusal when the walk ran and left no member to start on. It
+/// reads as its sentence alone, and carries the rows and the shared demand that
+/// sentence was rendered from for `--explain --json` to hand on.
+pub(crate) struct NoHeadroom {
+    pub(crate) rows: Vec<StartCandidate>,
+    pub(crate) demand: Vec<String>,
+}
+
+impl std::fmt::Display for NoHeadroom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::format::start_refusal(&self.demand, &self.rows))
+    }
+}
+
+impl std::fmt::Debug for NoHeadroom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for NoHeadroom {}
+
 /// The `--auto` start's pick-and-demand: walk the fallback chain, refuse when
 /// no member has headroom or when no chain member exists at all, and return
 /// the picked member's name and the demand its pick/launch line prints. Held
@@ -2673,11 +2695,8 @@ pub(crate) fn start_pick(
         cwd,
     );
     let Some(pick) = pick else {
-        let demand = shared_demand(&rows);
-        anyhow::bail!(
-            "{}",
-            crate::format::start_refusal(demand.as_deref().unwrap_or(&[]), &rows)
-        );
+        let demand = shared_demand(&rows).unwrap_or_default();
+        return Err(NoHeadroom { rows, demand }.into());
     };
     let name = rows[pick].name.clone();
     let demand = rows[pick].demand.clone();

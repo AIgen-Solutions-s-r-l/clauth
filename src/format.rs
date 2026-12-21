@@ -16,6 +16,7 @@ use ratatui::style::Style;
 use ratatui::text::Span;
 
 use crate::fallback::{NoPollReason, StartBlock, StartCandidate};
+use crate::profile::WalkOrder;
 use crate::profile::{Profile, ProfileName};
 use crate::profile_json::OauthAge;
 use crate::usage::{PlanInfo, PlanTier, UsageInfo, humanize_duration};
@@ -1433,6 +1434,81 @@ pub(crate) fn render_start_walk(rows: &[StartCandidate], pick: Option<usize>) ->
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The `blocked` code `--explain --json` gives a row, one per [`StartBlock`]
+/// variant. A program matches on these, so a spelling never changes.
+pub(crate) fn start_block_code(block: &StartBlock) -> &'static str {
+    match block {
+        StartBlock::Disabled => "disabled",
+        StartBlock::AuthBroken => "auth_broken",
+        StartBlock::LoggedOut => "logged_out",
+        StartBlock::Canceled => "canceled",
+        StartBlock::OrgRefused => "org_refused",
+        StartBlock::KickRejected => "kick_rejected",
+        StartBlock::NotOauth => "not_oauth",
+        StartBlock::WeeklySpent { .. } => "weekly_spent",
+        StartBlock::WeeklySoft { .. } => "weekly_soft",
+        StartBlock::FiveHour { .. } => "five_hour",
+        StartBlock::ScopedSpent { .. } => "scoped_spent",
+        StartBlock::CreditCap => "credit_cap",
+        StartBlock::CreditRefused { .. } => "credit_refused",
+    }
+}
+
+fn no_poll_code(reason: NoPollReason) -> &'static str {
+    match reason {
+        NoPollReason::CannotMeasure => "cannot_measure",
+        NoPollReason::ApiKeyOnly => "api_key_only",
+    }
+}
+
+/// What `clauth start --explain --json` reports. `refusal` is set exactly when
+/// the start would be refused, and `picked` is `None` then.
+pub(crate) struct StartExplain<'a> {
+    pub(crate) picked: Option<&'a str>,
+    pub(crate) auto: bool,
+    pub(crate) demand: &'a [String],
+    pub(crate) walk_order: WalkOrder,
+    pub(crate) rows: &'a [StartCandidate],
+    pub(crate) pick: Option<usize>,
+    pub(crate) refusal: Option<&'a str>,
+}
+
+/// The schema 1 object of [`StartExplain`]. A row's `picked` follows the
+/// object's: a refused start marks no row, whatever the walk had chosen.
+pub(crate) fn start_explain_json(explain: &StartExplain<'_>) -> serde_json::Value {
+    let pick = explain.picked.and(explain.pick);
+    let candidates: Vec<serde_json::Value> = explain
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let usage_age_secs = match row.age {
+                OauthAge::Dated(ms) => Some(ms / 1000),
+                OauthAge::Undated | OauthAge::Absent => None,
+            };
+            serde_json::json!({
+                "name": row.name.as_str(),
+                "picked": Some(i) == pick,
+                "blocked": row.block.as_ref().map(start_block_code),
+                "detail": row.block.as_ref().map(start_block_label),
+                "fresh": row.fresh,
+                "stale": row.stale,
+                "no_poll": row.no_poll.map(no_poll_code),
+                "usage_age_secs": usage_age_secs,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "schema": 1,
+        "picked": explain.picked,
+        "auto": explain.auto,
+        "demand": explain.demand,
+        "walk_order": crate::chain_cli::walk_order_label(explain.walk_order),
+        "candidates": candidates,
+        "refusal": explain.refusal,
+    })
 }
 
 fn start_demand_suffix(demand: &[String]) -> String {
