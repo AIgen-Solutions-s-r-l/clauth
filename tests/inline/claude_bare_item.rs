@@ -1508,7 +1508,7 @@ fn the_prompt_save_sites_read_a_fresh_config_after_their_prompts() {
         "the caller's config becomes the config the save landed on"
     );
 
-    let login = fn_body("fn cmd_login(", include_str!("../../src/main.rs"));
+    let login = fn_body("fn cmd_login_flow(", include_str!("../../src/main.rs"));
     let confirm_before_fresh = |body: &str| {
         let confirm = body
             .find("confirm_claimed_reauth")

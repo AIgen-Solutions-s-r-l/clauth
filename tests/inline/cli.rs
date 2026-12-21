@@ -13422,3 +13422,216 @@ fn start_json_needs_explain_and_stays_passthrough_after_claude_args() {
     assert!(!a.json);
     assert_eq!(a.claude_args, ["-p", "hi", "--json"]);
 }
+
+// ── login --json / --no-browser ─────────────────────────────────────────────
+
+/// `clauth login <args>` through `dispatch`, stdout and stderr captured.
+fn run_login(args: &[&str]) -> (i32, String, String) {
+    run_start(args)
+}
+
+/// Each stdout line of a `--json` login as a JSON object.
+fn login_events_of(stdout: &str) -> Vec<serde_json::Value> {
+    stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l:?} is not JSON: {e}")))
+        .collect()
+}
+
+#[test]
+fn login_json_and_no_browser_parse_on_the_browser_login() {
+    let a = login(&["login", "acme", "--json", "--no-browser", "--model", "opus"]);
+    assert!(a.json && a.no_browser);
+    assert_eq!(a.model.as_deref(), Some("opus"));
+    let a = login(&["login", "acme"]);
+    assert!(!a.json && !a.no_browser, "both are off unless asked for");
+}
+
+/// Both flags belong to the browser OAuth login: combined with another
+/// route's flag the argv is a usage error, exit 2, before anything runs.
+#[test]
+fn login_json_and_no_browser_refuse_other_routes_at_parsing() {
+    for flag in ["--json", "--no-browser"] {
+        for other in [
+            &["--setup-token"][..],
+            &["--codex"],
+            &["--codex", "--browser"],
+            &["--proxy", "stub"],
+            &["--base-url", "https://x.example"],
+            &["--api-key", "sk-x"],
+            &["--setup-token", "--yes"],
+        ] {
+            let mut argv = vec!["login", "acme", flag];
+            argv.extend_from_slice(other);
+            let err = parse(&argv).expect_err("refused");
+            assert_eq!(
+                (err.kind(), err.exit_code()),
+                (clap::error::ErrorKind::ArgumentConflict, 2),
+                "{argv:?}"
+            );
+        }
+    }
+}
+
+/// A name the login refuses before `started` is one `failed`/`refused` line,
+/// exit 1, nothing on stderr; the prose path keeps its own error line.
+#[test]
+fn login_json_reports_an_invalid_name_as_refused() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let (code, stdout, stderr) = run_login(&["login", "a/b", "--json"]);
+    let prose = run_login(&["login", "a/b"]);
+    let events = login_events_of(&stdout);
+    assert_eq!(
+        (code, stderr.as_str(), events.len()),
+        (1, "", 1),
+        "{stdout}"
+    );
+    assert_eq!(events[0]["event"], "failed");
+    assert_eq!(events[0]["reason"], "refused");
+    let message = events[0]["message"].as_str().expect("message");
+    assert_eq!(
+        (prose.0, prose.1.as_str(), prose.2),
+        (1, "", format!("Error: {message}\n")),
+        "the message is the sentence the prose path prints"
+    );
+}
+
+/// A new profile: `started` (no reauth), then the flow's end as `failed`,
+/// the last line. Under test the flow stops where the browser would open, so
+/// that stop is the failure; nothing else reaches stdout, and nothing lands.
+#[test]
+fn login_json_starts_a_new_profile_and_ends_on_one_failed_line() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let (code, stdout, stderr) = run_login(&["login", "fresh", "--json", "--no-browser"]);
+    assert_eq!((code, stderr.as_str()), (1, ""), "{stdout}");
+    assert_eq!(
+        stdout,
+        concat!(
+            r#"{"event":"started","schema":1,"profile":"fresh","reauth":false}"#,
+            "\n",
+            r#"{"event":"failed","reason":"error","message":"the browser would open for 'fresh'"}"#,
+            "\n",
+        )
+    );
+    let config = crate::profile::load_config().expect("config");
+    assert!(config.find(&ProfileName::from("fresh")).is_none());
+}
+
+/// An existing profile is a reauth (`reauth: true`, its stored spelling),
+/// and `--json` asks no confirm on the way to the flow.
+#[test]
+fn login_json_reauths_an_existing_profile_without_prompting() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut config = crate::profile::load_config().expect("config");
+    crate::actions::create_blank_profile(
+        &mut config,
+        "acme".to_string(),
+        Some("https://api.example.com".to_string()),
+        Some("sk-old".to_string()),
+        crate::profile::ModelSettings::default(),
+        None,
+    )
+    .expect("seeded");
+    let (code, stdout, stderr) = run_login(&["login", "ACME", "--json"]);
+    assert_eq!((code, stderr.as_str()), (1, ""), "{stdout}");
+    let events = login_events_of(&stdout);
+    assert_eq!(events.len(), 2, "{stdout}");
+    assert_eq!(
+        events[0],
+        serde_json::json!({"event":"started","schema":1,"profile":"acme","reauth":true})
+    );
+    assert_eq!(events[1]["event"], "failed");
+    assert_eq!(
+        events[1]["message"], "the browser would open for 'acme'",
+        "the flow was reached: no confirm stood in front of it"
+    );
+}
+
+/// A profile whose login is another route (an Alibaba console login) is
+/// refused under `--json` rather than falling into that route's prose.
+#[test]
+fn login_json_refuses_a_console_login_profile() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let mut config = crate::profile::load_config().expect("config");
+    crate::actions::create_blank_profile(
+        &mut config,
+        "qwen".to_string(),
+        Some("https://token-plan.ap-southeast-1.maas.aliyuncs.com".to_string()),
+        Some("sk-sp-old".to_string()),
+        crate::profile::ModelSettings::default(),
+        None,
+    )
+    .expect("seeded");
+    let config = crate::profile::load_config().expect("config");
+    assert_eq!(
+        config
+            .find(&ProfileName::from("qwen"))
+            .and_then(|p| p.provider),
+        Some(crate::providers::Provider::Alibaba),
+        "precondition: an Alibaba profile"
+    );
+    let (code, stdout, stderr) = run_login(&["login", "qwen", "--json"]);
+    assert_eq!((code, stderr.as_str()), (1, ""), "{stdout}");
+    let events = login_events_of(&stdout);
+    assert_eq!(events.len(), 2, "{stdout}");
+    assert_eq!(events[0]["event"], "started");
+    assert_eq!(events[1]["event"], "failed");
+    assert_eq!(events[1]["reason"], "refused");
+    assert!(
+        events[1]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("without --json")),
+        "{stdout}"
+    );
+}
+
+/// Without either flag nothing moves: the same error line, no stdout, and
+/// the fallback lines byte for byte.
+#[test]
+fn login_prose_is_unchanged_without_the_new_flags() {
+    let _home = crate::testutil::HomeSandbox::new();
+    assert_eq!(
+        run_login(&["login", "fresh"]),
+        (
+            1,
+            String::new(),
+            "Error: the browser would open for 'fresh'\n".to_string()
+        )
+    );
+    assert_eq!(
+        crate::browser_fallback("https://h.example/a"),
+        "\nBrowser didn't open? Use the url below to sign in\nhttps://h.example/a\n"
+    );
+}
+
+/// `--no-browser` from a piped stdin without `--json`: the pasted line is
+/// the only way in, so an empty stdin, a blank line or a refused paste ends
+/// the login with one line naming the problem, never the input.
+#[test]
+fn login_no_browser_piped_paste_ends_the_login_without_a_code() {
+    use std::io::Cursor;
+    const MARKER: &str = "PASTED-CODE-MARKER-91c2";
+    let links = crate::oauth_login::LoginLinks {
+        browser_url: String::new(),
+        hosted_url: String::new(),
+        state: "st4te".to_string(),
+    };
+    let err = |input: &str| {
+        crate::read_only_paste_piped(Cursor::new(input.to_string()), &links)
+            .expect_err("no code")
+            .to_string()
+    };
+    assert_eq!(err(""), crate::login_events::NO_CODE_MESSAGE);
+    assert_eq!(err("\n"), crate::login_events::NO_CODE_MESSAGE);
+    for bad in [format!("{MARKER}\n"), format!("{MARKER}#other\n")] {
+        let line = err(&bad);
+        assert!(!line.contains(MARKER), "{line}");
+    }
+    assert_eq!(
+        err(&format!("{MARKER}#other\n")),
+        "state mismatch: code came from a different login"
+    );
+    let code = crate::read_only_paste_piped(Cursor::new(format!("{MARKER}#st4te\n")), &links)
+        .expect("accepted");
+    assert_eq!(code.as_str(), MARKER);
+}

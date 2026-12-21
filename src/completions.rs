@@ -545,6 +545,11 @@ const ZSH_LOGIN_DESCS: &[(&str, &str)] = &[
     ("--yes", "replace an existing long-lived token unprompted"),
     ("-y", "replace an existing long-lived token unprompted"),
     ("--model", "set the default model before signing in"),
+    (
+        "--no-browser",
+        "do not open a browser; paste the code from any device",
+    ),
+    ("--json", "print the browser login as JSON events"),
 ];
 
 const FISH_LOGIN_DESCS: &[(&str, &str)] = &[
@@ -562,6 +567,11 @@ const FISH_LOGIN_DESCS: &[(&str, &str)] = &[
     ("--yes", "Replace an existing long-lived token unprompted"),
     ("-y", "Replace an existing long-lived token unprompted"),
     ("--model", "Set default model before signing in"),
+    (
+        "--no-browser",
+        "Do not open a browser; paste the code from any device",
+    ),
+    ("--json", "Print the browser login as JSON events"),
 ];
 
 fn desc_of<'a>(descs: &'a [(&str, &str)], flag: &str) -> Option<&'a str> {
