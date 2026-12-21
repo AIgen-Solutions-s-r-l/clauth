@@ -179,6 +179,57 @@ would start on 'work' for opus + sonnet
 
 The candidate set is the fallback chain — the accounts you have already said may be entered unattended — so an empty chain refuses and names the fix, and so does a chain with no member left to start on; a chain naming no account that exists refuses and lists the names it holds. This never moves a running session. `--with-fallback` moves one on its own as the account runs out, and `clauth switch <sid> <profile>` moves one by hand; `--auto` and `--with-fallback` compose: pick the entry point, then let the chain rescue it if that account runs out.
 
+### The pick as JSON
+
+For a program that places work on accounts, `--explain --json` gives the same answer as one JSON object on one line of stdout. `--json` without `--explain` is a usage error (exit 2). As with any clauth flag, put it before `claude`'s own args: after the first of those it is passed through to `claude`.
+
+```sh
+clauth start --auto --explain --json
+```
+
+Shown here wrapped:
+
+```json
+{
+  "schema": 1,
+  "picked": "work",
+  "auto": true,
+  "demand": ["opus", "sonnet"],
+  "walk_order": "chain",
+  "candidates": [
+    {"name": "home", "picked": false, "blocked": "scoped_spent", "detail": "7d opus 100%, other models ok", "fresh": true, "stale": false, "no_poll": null, "usage_age_secs": 240},
+    {"name": "work", "picked": true, "blocked": null, "detail": null, "fresh": true, "stale": false, "no_poll": null, "usage_age_secs": 240}
+  ],
+  "refusal": null
+}
+```
+
+- `picked`: the account a start would launch on, or `null`.
+- `auto`: `true` for `--auto`, `false` for a named profile.
+- `demand`: the model families the pick was judged for, as the prose pick line names them; may be empty. When no member has headroom, the families the refusal names.
+- `walk_order`: `chain`, `soonest-weekly-reset` or `most-weekly-headroom`.
+- `candidates`: one row per chain member the walk judged, in the order `--explain` prints them, which is chain order under every `walk_order`. Empty for a named profile, and when no walk ran.
+- A row's `blocked` is one of the codes below, or `null`; `detail` is the words `--explain` prints for that block, or `null`. `fresh` and `stale` describe the usage reading. `no_poll` says why no poll will ever read this member's usage: `cannot_measure`, `api_key_only`, or `null`. `usage_age_secs` is the reading's age, `null` when there is no reading or it carries no date.
+- `refusal`: `null`, or the sentence `--explain` would print as its error.
+
+A refused start still prints the object, with `picked: null`, `refusal` set and no row marked `picked`; it exits 1 and does not repeat the sentence on stderr. That includes an unknown profile name, which the prose form answers with exit 2. A failure to read clauth's own config before the pick prints no object: the error goes to stderr.
+
+| `blocked` | the member |
+| --- | --- |
+| `disabled` | is disabled |
+| `auth_broken` | has a dead login or a rejected api key |
+| `logged_out` | holds no login |
+| `canceled` | has a canceled subscription |
+| `org_refused` | is refused by its organization |
+| `kick_rejected` | is rejected by the usage limiter |
+| `not_oauth` | is not an OAuth account, which `--with-fallback` needs |
+| `weekly_spent` | has spent its weekly (or monthly) quota |
+| `weekly_soft` | is past the weekly switch line |
+| `five_hour` | is past its 5h threshold |
+| `scoped_spent` | has spent a per-model week |
+| `credit_cap` | has spent its usage-credit cap, and the launch may need credits |
+| `credit_refused` | is on record as refusing a credit-billed request |
+
 ## Mixing account types
 
 A chain holding both OAuth and API-key accounts raises a confirm before it is saved. Switching away from an API-key member does not unset the environment variables a running bare `claude` already read, so that session can keep using the old endpoint until it restarts. `clauth start` sessions are unaffected.
