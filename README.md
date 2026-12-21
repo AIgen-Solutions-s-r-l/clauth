@@ -108,6 +108,7 @@ clauth start --isolated personal -p < prompt.txt
 | `clauth start <profile>` | run `claude` under that account, in its own config dir |
 | `clauth login <profile>` | add or re-authenticate an account, browser or API key, or through an enabled clauth proxy (`--proxy <service>`, the only login a proxy account takes); the browser login also takes a code from a link opened on any device (ssh, no browser) |
 | `clauth list` / `clauth which` | account table with cached usage / who owns this session |
+| `clauth chain` | read and edit the fallback chain from the shell |
 | `clauth sessions`, `resume`, `info` | browse past Claude Code sessions and resume one anywhere |
 | `clauth daemon` | headless refresh + auto-switch loop, optionally serving the REST API (`--listen`) |
 

@@ -6857,6 +6857,174 @@ pub(crate) fn set_chain_order(
     })
 }
 
+/// The chain as `clauth chain` reports it: members in order with the fallback
+/// threshold the Fallback tab shows, the walk-order mode, and whether the
+/// command that produced it changed anything.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ChainListing {
+    pub(crate) members: Vec<(ProfileName, f64)>,
+    pub(crate) walk_order: crate::profile::WalkOrder,
+    pub(crate) changed: bool,
+}
+
+fn chain_refusal(code: ChainRefusal, sentence: String) -> ChainEditRefusal {
+    ChainEditRefusal::new(code, Some(sentence))
+}
+
+fn listing_of(state: &AppState, changed: bool) -> Result<ChainListing> {
+    let members = resolve_chain(&state.fallback_chain, &state.profiles)
+        .into_iter()
+        .map(|name| {
+            let profile = crate::profile::read_profile(&name)?;
+            Ok((name, crate::fallback::threshold_for(&profile)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ChainListing {
+        members,
+        walk_order: state.walk_order(),
+        changed,
+    })
+}
+
+/// Resolve the typed names against the roster (case-insensitively, as
+/// [`resolve_chain`] does), refusing an unknown name or one named twice.
+fn resolve_named(state: &AppState, names: &[String]) -> Result<Vec<ProfileName>> {
+    let mut resolved: Vec<ProfileName> = Vec::with_capacity(names.len());
+    for raw in names {
+        let Some(name) = state
+            .profiles
+            .iter()
+            .find(|n| n.as_str().eq_ignore_ascii_case(raw))
+        else {
+            bail!(chain_refusal(
+                ChainRefusal::ProfileNotFound,
+                format!("no profile named '{raw}'"),
+            ));
+        };
+        if resolved.contains(name) {
+            bail!(chain_refusal(
+                ChainRefusal::BadRequest,
+                format!("'{name}' is named more than once"),
+            ));
+        }
+        resolved.push(name.clone());
+    }
+    Ok(resolved)
+}
+
+/// The chain and walk order as disk holds them. Reads only: no lock, no write.
+pub(crate) fn chain_listing() -> Result<ChainListing> {
+    listing_of(&load_app_state()?, false)
+}
+
+/// Add `names` to the fallback chain, appended in the order given or, with
+/// `at` (1-based), inserted starting at that position. A name already in the
+/// chain stays where it is. Eligibility matches the Fallback tab's add: a
+/// disabled profile is refused. Every argument is checked before anything is
+/// written, and a new member gets the default threshold the tab seeds.
+pub(crate) fn chain_add(names: &[String], at: Option<usize>) -> Result<ChainListing> {
+    with_state_lock(|held| {
+        let mut state = load_fresh_state(held)?;
+        let named = resolve_named(&state, names)?;
+        let current = resolve_chain(&state.fallback_chain, &state.profiles);
+        let fresh: Vec<ProfileName> = named
+            .into_iter()
+            .filter(|n| !current.contains(n))
+            .collect();
+        for name in &fresh {
+            if crate::profile::read_profile(name)?.is_disabled() {
+                bail!(chain_refusal(
+                    ChainRefusal::BadRequest,
+                    format!(
+                        "'{name}' is disabled; run `clauth enable {name}` before adding it to the chain"
+                    ),
+                ));
+            }
+        }
+        let index = match at {
+            None => current.len(),
+            Some(n) if (1..=current.len() + 1).contains(&n) => n - 1,
+            Some(n) => bail!(chain_refusal(
+                ChainRefusal::BadRequest,
+                format!(
+                    "--at {n} is out of range: the chain has {} member(s), so use 1 to {}",
+                    current.len(),
+                    current.len() + 1
+                ),
+            )),
+        };
+        if fresh.is_empty() {
+            return listing_of(&state, false);
+        }
+        let mut next = current;
+        next.splice(index..index, fresh.iter().cloned());
+        state.fallback_chain = next;
+        save_app_state(&state)?;
+        for name in &fresh {
+            update_profile_config(name, |p| {
+                p.fallback_threshold
+                    .get_or_insert(crate::fallback::DEFAULT_THRESHOLD);
+                Ok(())
+            })?;
+        }
+        listing_of(&state, true)
+    })
+}
+
+/// Remove `names` from the fallback chain. A profile that is not a member is
+/// left alone, not an error; an unknown name refuses the whole command.
+pub(crate) fn chain_remove(names: &[String]) -> Result<ChainListing> {
+    with_state_lock(|held| {
+        let mut state = load_fresh_state(held)?;
+        let named = resolve_named(&state, names)?;
+        let current = resolve_chain(&state.fallback_chain, &state.profiles);
+        let next: Vec<ProfileName> = current
+            .iter()
+            .filter(|n| !named.contains(n))
+            .cloned()
+            .collect();
+        if next.len() == current.len() {
+            return listing_of(&state, false);
+        }
+        state.fallback_chain = next;
+        save_app_state(&state)?;
+        listing_of(&state, true)
+    })
+}
+
+/// Set the full chain order to `names`, which must be a permutation of the
+/// current chain ([`set_chain_order`] decides). Writes nothing when the order
+/// is already that one.
+pub(crate) fn chain_order(names: &[String]) -> Result<ChainListing> {
+    with_state_lock(|held| {
+        let state = load_fresh_state(held)?;
+        let named = resolve_named(&state, names)?;
+        if named == state.fallback_chain {
+            return listing_of(&state, false);
+        }
+        let mut config = AppConfig {
+            state: state.into_inner(),
+            profiles: Vec::new(),
+        };
+        set_chain_order(&mut config, &named)?;
+        listing_of(&load_app_state()?, true)
+    })
+}
+
+/// Set the walk-order mode. Writes nothing when it already is `mode`, an unset
+/// key counting as `chain`.
+pub(crate) fn chain_walk_order(mode: crate::profile::WalkOrder) -> Result<ChainListing> {
+    with_state_lock(|held| {
+        let mut state = load_fresh_state(held)?;
+        if state.walk_order() == mode {
+            return listing_of(&state, false);
+        }
+        state.walk_order = Some(mode);
+        save_app_state(&state)?;
+        listing_of(&state, true)
+    })
+}
+
 /// Set one chain member's fallback threshold. Shared by the Fallback tab's
 /// threshold editor and `POST /api/v1/chain/threshold`; the range check lives
 /// in `fallback::threshold_in_range` so the TUI parser and this action agree on

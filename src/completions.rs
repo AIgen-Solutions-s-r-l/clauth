@@ -15,7 +15,7 @@ const BASH_TEMPLATE: &str = r#"_clauth() {
         local profiles codex
         profiles=$(clauth __complete 2>/dev/null)
         codex=$(clauth __complete --codex 2>/dev/null)
-        COMPREPLY=( $(compgen -W "${profiles} ${codex} start login capture delete rename disable enable limit-reset rolling-token static-token which list jobs switch sessions resume info daemon devices status mcp herdr rex proxy presets completions --theme" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "${profiles} ${codex} start login capture delete rename disable enable limit-reset rolling-token static-token which list jobs chain switch sessions resume info daemon devices status mcp herdr rex proxy presets completions --theme" -- "${cur}") )
     elif [ "$prev" = "--theme" ]; then
         COMPREPLY=( $(compgen -W "full compatible" -- "${cur}") )
     elif [ "${COMP_WORDS[1]}" = "login" ] && [ "${cur:0:2}" = "--" ]; then
@@ -65,6 +65,18 @@ const BASH_TEMPLATE: &str = r#"_clauth() {
         COMPREPLY=( $(compgen -W "${profiles}" -- "${cur}") )
     elif [ "$COMP_CWORD" -eq 2 ] && [ "$prev" = "jobs" ]; then
         COMPREPLY=( $(compgen -W "--json" -- "${cur}") )
+    elif [ "$COMP_CWORD" -eq 2 ] && [ "$prev" = "chain" ]; then
+        COMPREPLY=( $(compgen -W "list add remove order walk-order" -- "${cur}") )
+    elif [ "${COMP_WORDS[1]}" = "chain" ] && [ "${COMP_WORDS[2]}" = "add" ] && [ "${cur:0:2}" = "--" ]; then
+        COMPREPLY=( $(compgen -W "--at --json" -- "${cur}") )
+    elif [ "${COMP_WORDS[1]}" = "chain" ] && { [ "${COMP_WORDS[2]}" = "list" ] || [ "${COMP_WORDS[2]}" = "remove" ] || [ "${COMP_WORDS[2]}" = "order" ] || [ "${COMP_WORDS[2]}" = "walk-order" ]; } && [ "${cur:0:2}" = "--" ]; then
+        COMPREPLY=( $(compgen -W "--json" -- "${cur}") )
+    elif [ "$COMP_CWORD" -eq 3 ] && [ "${COMP_WORDS[1]}" = "chain" ] && [ "${COMP_WORDS[2]}" = "walk-order" ]; then
+        COMPREPLY=( $(compgen -W "chain soonest-weekly-reset most-weekly-headroom" -- "${cur}") )
+    elif [ "${COMP_WORDS[1]}" = "chain" ] && { [ "${COMP_WORDS[2]}" = "add" ] || [ "${COMP_WORDS[2]}" = "remove" ] || [ "${COMP_WORDS[2]}" = "order" ]; }; then
+        local profiles
+        profiles=$(clauth __complete 2>/dev/null)
+        COMPREPLY=( $(compgen -W "${profiles}" -- "${cur}") )
     elif [ "$COMP_CWORD" -eq 2 ] && [ "$prev" = "devices" ]; then
         COMPREPLY=( $(compgen -W "pair add revoke allow-sessions --json" -- "${cur}") )
     elif [ "${COMP_WORDS[1]}" = "devices" ] && { [ "${COMP_WORDS[2]}" = "pair" ] || [ "${COMP_WORDS[2]}" = "add" ]; } && [ "${cur:0:2}" = "--" ]; then
@@ -157,6 +169,7 @@ _clauth() {
             'which[print profile owning the loaded credentials]' \
             'list[list accounts as a table with per-profile usage]' \
             'jobs[list the delegate jobs clauth is holding (add --json)]' \
+            'chain[read and edit the Claude Code fallback chain]' \
             'switch[switch the global account, or move a live session to another profile]' \
             'sessions[list Claude Code sessions (add --json / --tokens)]' \
             'resume[resume a session under a chosen profile]' \
@@ -238,6 +251,23 @@ _clauth() {
         _values 'flag' '--admin-token-file[file holding the proxy admin token]' \
             '--key-file[file holding an inference key of one of its accounts]' \
             '--destructive[also run the mutating routes for real on this account]'
+    elif (( CURRENT == 3 )) && [[ "${words[2]}" == chain ]]; then
+        _values 'subcommand' 'list[print the chain, its thresholds and the walk order]' \
+            'add[add profiles to the chain]' \
+            'remove[remove profiles from the chain]' \
+            'order[set the full chain order]' \
+            'walk-order[print or set the walk order]'
+    elif (( CURRENT >= 4 )) && [[ "${words[2]}" == chain && "${words[3]}" == (add|remove|order) ]]; then
+        local -a profiles
+        profiles=(${(f)"$(clauth __complete 2>/dev/null)"})
+        _describe 'profile' profiles
+        _values 'flag' '--json[print the chain after the command as JSON]'
+        [[ "${words[3]}" == add ]] && _values 'flag' '--at[insert starting at this 1-based position]'
+    elif (( CURRENT == 4 )) && [[ "${words[2]}" == chain && "${words[3]}" == walk-order ]]; then
+        _values 'mode' 'chain[walk by chain position]' 'soonest-weekly-reset[land on the member whose week resets soonest]' 'most-weekly-headroom[land on the member whose week is least used]'
+        _values 'flag' '--json[print the chain after the command as JSON]'
+    elif (( CURRENT >= 4 )) && [[ "${words[2]}" == chain && "${words[3]}" == (list|walk-order) ]]; then
+        _values 'flag' '--json[print the chain after the command as JSON]'
     elif (( CURRENT == 3 )) && [[ "${words[2]}" == devices ]]; then
         _values 'subcommand' 'pair[print a one-time pairing code and wait for it]' \
             'add[mint a token for a device here and print it once]' \
@@ -394,6 +424,16 @@ complete -c clauth -f -n __fish_is_first_token -a rex -d "Install the Rex plugin
 complete -c clauth -f -n "__fish_seen_subcommand_from rex; and not __fish_seen_subcommand_from install uninstall" -a install -d "Write the plugin beside Rex's init.lua and load it"
 complete -c clauth -f -n "__fish_seen_subcommand_from rex; and not __fish_seen_subcommand_from install uninstall" -a uninstall -d "Remove the plugin and the block install added"
 complete -c clauth -f -n "__fish_seen_subcommand_from rex; and __fish_seen_subcommand_from install uninstall" -a --yes -d "Skip the confirm prompt"
+complete -c clauth -f -n __fish_is_first_token -a chain -d "Read and edit the Claude Code fallback chain"
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and not __fish_seen_subcommand_from list add remove order walk-order" -a list -d "Print the chain, its thresholds and the walk order"
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and not __fish_seen_subcommand_from list add remove order walk-order" -a add -d "Add profiles to the chain"
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and not __fish_seen_subcommand_from list add remove order walk-order" -a remove -d "Remove profiles from the chain"
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and not __fish_seen_subcommand_from list add remove order walk-order" -a order -d "Set the full chain order"
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and not __fish_seen_subcommand_from list add remove order walk-order" -a walk-order -d "Print or set the walk order"
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and __fish_seen_subcommand_from add remove order" -a "(__clauth_profiles)" -d Profile
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and __fish_seen_subcommand_from walk-order" -a "chain soonest-weekly-reset most-weekly-headroom" -d "Walk order"
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and __fish_seen_subcommand_from add" -a --at -d "Insert starting at this 1-based position"
+complete -c clauth -f -n "__fish_seen_subcommand_from chain; and __fish_seen_subcommand_from list add remove order walk-order" -a --json -d "Print the chain after the command as JSON"
 complete -c clauth -f -n __fish_is_first_token -a proxy -d "Register clauth-compatible proxies and check them against the contract"
 complete -c clauth -f -n __fish_is_first_token -a presets -d "Built-in preset maintenance"
 complete -c clauth -f -n "__fish_seen_subcommand_from presets" -a rebind -d "Move accounts onto the model ids the built-in presets bind now"

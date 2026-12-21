@@ -773,6 +773,92 @@ fn enable_takes_exactly_one_name() {
     assert_eq!(parse_exit_code(&["enable", "acme", "other"]), 2);
 }
 
+// ── chain ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn chain_verbs_parse_their_arguments() {
+    use crate::cli::ChainCommand;
+    let Command::Chain { cmd } = command(&["chain"]) else {
+        panic!("must parse");
+    };
+    assert_eq!(cmd, None, "bare `chain` is `chain list`");
+    let Command::Chain { cmd } = command(&["chain", "list", "--json"]) else {
+        panic!("must parse");
+    };
+    assert_eq!(cmd, Some(ChainCommand::List { json: true }));
+    let Command::Chain { cmd } = command(&["chain", "add", "a", "b", "--at", "2", "--json"])
+    else {
+        panic!("must parse");
+    };
+    assert_eq!(
+        cmd,
+        Some(ChainCommand::Add {
+            names: vec!["a".into(), "b".into()],
+            at: Some(2),
+            json: true,
+        })
+    );
+    let Command::Chain { cmd } = command(&["chain", "remove", "a"]) else {
+        panic!("must parse");
+    };
+    assert_eq!(
+        cmd,
+        Some(ChainCommand::Remove {
+            names: vec!["a".into()],
+            json: false,
+        })
+    );
+    let Command::Chain { cmd } = command(&["chain", "order", "b", "a"]) else {
+        panic!("must parse");
+    };
+    assert_eq!(
+        cmd,
+        Some(ChainCommand::Order {
+            names: vec!["b".into(), "a".into()],
+            json: false,
+        })
+    );
+}
+
+#[test]
+fn chain_walk_order_takes_no_mode_or_one_known_mode() {
+    use crate::cli::ChainCommand;
+    let Command::Chain { cmd } = command(&["chain", "walk-order"]) else {
+        panic!("must parse");
+    };
+    assert_eq!(
+        cmd,
+        Some(ChainCommand::WalkOrder {
+            mode: None,
+            json: false,
+        })
+    );
+    let Command::Chain { cmd } = command(&["chain", "walk-order", "most-weekly-headroom", "--json"])
+    else {
+        panic!("must parse");
+    };
+    assert_eq!(
+        cmd,
+        Some(ChainCommand::WalkOrder {
+            mode: Some("most-weekly-headroom".into()),
+            json: true,
+        })
+    );
+    assert_eq!(parse_exit_code(&["chain", "walk-order", "sideways"]), 2);
+    assert_eq!(parse_exit_code(&["chain", "walk-order", "chain", "chain"]), 2);
+}
+
+#[test]
+fn chain_edit_verbs_need_a_name_and_a_numeric_at() {
+    for verb in ["add", "remove", "order"] {
+        assert_eq!(parse_exit_code(&["chain", verb]), 2, "{verb} needs a name");
+    }
+    assert_eq!(parse_exit_code(&["chain", "add", "a", "--at", "x"]), 2);
+    assert_eq!(parse_exit_code(&["chain", "remove", "a", "--at", "1"]), 2);
+    assert_eq!(parse_exit_code(&["chain", "list", "extra"]), 2);
+    assert_eq!(parse_exit_code(&["chain", "bogus"]), 2);
+}
+
 // ── which / sessions / resume / info ────────────────────────────────────────
 
 #[test]

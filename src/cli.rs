@@ -460,6 +460,22 @@ pub(crate) enum Command {
         cmd: Option<DevicesCommand>,
     },
 
+    /// Read and edit the Claude Code fallback chain
+    ///
+    /// The chain is the ordered list of accounts auto-switch falls back to,
+    /// the same one the Fallback tab edits. Bare, or `list`, prints it with
+    /// each member's position and switch threshold, and the walk order; it
+    /// reads ~/.clauth/profiles.toml only. An edit is all-or-nothing: an
+    /// unknown profile, a duplicate argument, a disabled profile or an
+    /// out-of-range --at refuses the whole command, writes nothing and exits 1.
+    /// A request that leaves the chain as it is writes nothing and exits 0.
+    /// With --json, success prints one {"schema","members","walk_order",
+    /// "changed"} object on stdout. The codex chain is not covered.
+    Chain {
+        #[command(subcommand)]
+        cmd: Option<ChainCommand>,
+    },
+
     /// Print the usage / auto-switch snapshot as JSON
     ///
     /// The same shape the daemon writes to ~/.clauth/status.json.
@@ -997,6 +1013,68 @@ pub(crate) enum HerdrConfigCommand {
         /// Knob name: popup_width, pane_tag, tag_watch_secs, border_label,
         /// delegate_dot, delegate_row_text, restore_notice.
         key: String,
+    },
+}
+
+/// `clauth chain <cmd>`: read or edit the Claude Code fallback chain.
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+pub(crate) enum ChainCommand {
+    /// Print the chain in order with each threshold, and the walk order
+    List {
+        /// Print the {"schema","members","walk_order","changed"} object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add profiles to the chain, appended in the order given
+    ///
+    /// A profile already in the chain stays where it is. A disabled profile is
+    /// refused, as on the Fallback tab; a new member starts at the default
+    /// threshold unless it has its own.
+    Add {
+        /// Profiles to add.
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+        /// Insert them starting at this 1-based position instead of the end.
+        #[arg(long, value_name = "N")]
+        at: Option<usize>,
+        /// Print the chain after the command as a JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove profiles from the chain
+    ///
+    /// A profile that is not a member is left alone, not an error.
+    Remove {
+        /// Profiles to remove.
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+        /// Print the chain after the command as a JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set the full chain order
+    ///
+    /// The names must be exactly the current members, each once.
+    Order {
+        /// Every current member, in the new order.
+        #[arg(required = true, num_args = 1..)]
+        names: Vec<String>,
+        /// Print the chain after the command as a JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print or set how the walk picks among eligible members
+    ///
+    /// `chain` walks by chain position; `soonest-weekly-reset` lands on the
+    /// member whose week resets soonest; `most-weekly-headroom` on the one
+    /// whose week is least used.
+    WalkOrder {
+        /// The mode to set; omitted, the current one is printed.
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(crate::chain_cli::WALK_ORDER_LABELS))]
+        mode: Option<String>,
+        /// Print the chain after the command as a JSON object.
+        #[arg(long)]
+        json: bool,
     },
 }
 

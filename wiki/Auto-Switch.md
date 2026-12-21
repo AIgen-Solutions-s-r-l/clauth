@@ -2,7 +2,7 @@
 
 An ordered chain of accounts clauth hops down when the active one runs out of headroom. Opt-in: an account outside the chain is never switched to or away from, and an empty chain means clauth never switches on its own.
 
-Edit the chain on the Fallback tab, as `fallback_chain` in `profiles.toml`, or over the REST API (the `--listen` route table on the [REST API](REST-API) page); clauth edits `profiles.toml` in place, so a comment beside the chain stays. Codex profiles have a separate chain of their own ([below](Auto-Switch#codex)).
+Edit the chain on the Fallback tab, with `clauth chain` ([below](#editing-the-chain-from-the-shell)), as `fallback_chain` in `profiles.toml`, or over the REST API (the `--listen` route table on the [REST API](REST-API) page); clauth edits `profiles.toml` in place, so a comment beside the chain stays. Codex profiles have a separate chain of their own ([below](Auto-Switch#codex)).
 
 ## The decision
 
@@ -116,6 +116,35 @@ An armed account with `extra usage spent` set to `stay on active` and no `last r
 ## Keeping the chain warm
 
 An account's 5h window opens on its first real request, so a chain member you have not touched starts its clock only when the chain lands on it — and then holds you there for a full five hours before it resets. `auto_start` ([Configuration](Configuration#auto-start-the-5-hour-window)) opens that window ahead of time with a one-token ping, and the shared queue ([Configuration](Configuration#interleaving-it-across-accounts)) spaces those opens `5h / N` apart across the accounts that opted in, so whichever member the chain hops to has usually been cycling already and resets sooner. An account whose plan has no 5h limit has no window to open, so the queue leaves it out: it never takes a turn and never counts toward `N`. Both are independent of the chain itself: auto-start never switches anything, and the walk never consults it.
+
+## Editing the chain from the shell
+
+`clauth chain` reads and edits the Claude Code chain and its `walk_order` without the TUI or a running daemon (the codex chain is not covered).
+
+```
+clauth chain                              # same as `chain list`
+clauth chain list [--json]
+clauth chain add <profile>... [--at <N>] [--json]
+clauth chain remove <profile>... [--json]
+clauth chain order <profile>... [--json]
+clauth chain walk-order [<mode>] [--json]
+```
+
+- `list` prints each member's position and fallback threshold, then the walk order. It reads `profiles.toml` only: no daemon, no network.
+- `add` appends the profiles in the order given; `--at N` (1-based) inserts them starting at that position instead. A profile already in the chain stays where it is. A disabled profile is refused, as on the Fallback tab, and a new member starts at the default threshold (95%) unless it has its own.
+- `remove` takes members out. A profile that is not a member is left alone.
+- `order` sets the whole order; the names must be exactly the current members, each once, the same rule as `POST /api/v1/chain/order`.
+- `walk-order` with no mode prints the current one; `chain`, `soonest-weekly-reset` or `most-weekly-headroom` sets it.
+
+An edit is all-or-nothing: an unknown profile, a name given twice, a disabled profile or an out-of-range `--at` refuses the whole command, writes nothing, prints one sentence on stderr and exits 1. A request that leaves the chain as it is writes nothing and exits 0. Each edit re-reads `profiles.toml` under the state lock and changes only that one key, so a concurrent edit to another setting survives.
+
+With `--json`, success prints one object on stdout and nothing else:
+
+```json
+{"schema":1,"members":[{"name":"alice","position":1,"threshold":95.0}],"walk_order":"chain","changed":true}
+```
+
+`members` is the chain after the command, `threshold` the value the Fallback tab shows, and `changed` is false for `list`, a bare `walk-order` and an edit that changed nothing. A refused command prints nothing on stdout.
 
 ## Running it
 

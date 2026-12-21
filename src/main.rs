@@ -3,6 +3,7 @@ mod alibaba_login;
 mod bell;
 mod canonical;
 mod cc_exempt;
+mod chain_cli;
 mod claude;
 mod claude_jobs;
 mod claude_json;
@@ -405,6 +406,7 @@ fn dispatch(cli: Cli) -> Result<()> {
         },
         Command::List { all, disabled } => list::run(all || disabled),
         Command::Jobs { json } => jobs_cli::run(json),
+        Command::Chain { cmd } => chain_cli::run(cmd),
         Command::Sessions { json, tokens, live } => sessions_cli::run_sessions(json, tokens, live),
         // One positional is the bare-word act under its own verb: the exact
         // function `Command::External`'s single-word arm calls, so the exits
