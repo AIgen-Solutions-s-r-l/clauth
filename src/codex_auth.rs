@@ -512,14 +512,16 @@ pub(crate) fn read_quarantine(name: &str) -> Option<CodexQuarantine> {
 /// chain viable to the walk, which the memo then keeps off the routine leg
 /// and the breaker bounds. A standing record of the same kind on the same
 /// token is kept, so `since` names the first verdict rather than the latest
-/// kick's re-confirmation of it.
+/// kick's re-confirmation of it. A verdict of another kind over a standing
+/// record keeps its `at`: the feed publishes it as when the chain broke.
 fn mark_quarantined(name: &str, kind: &str, at: &str, token: &str) {
-    if read_quarantine(name).is_some_and(|q| q.kind == kind) {
+    let standing = read_quarantine(name);
+    if standing.as_ref().is_some_and(|q| q.kind == kind) {
         return;
     }
     let record = CodexQuarantine {
         kind: kind.to_string(),
-        at: at.to_string(),
+        at: standing.map_or_else(|| at.to_string(), |q| q.at),
         token_fingerprint: token_fingerprint(token),
     };
     if let Ok(path) = quarantine_path(name)
