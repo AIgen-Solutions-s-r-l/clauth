@@ -50,8 +50,14 @@ fn watch(dir: &Path, git_path: &str) {
 /// the top of a git checkout (a tarball unpacked inside someone else's repo
 /// must not report that repo's commit).
 fn short_sha(dir: &Path) -> Option<String> {
-    let top = git(dir, &["rev-parse", "--show-toplevel"])?;
-    if std::fs::canonicalize(top).ok()? != std::fs::canonicalize(dir).ok()? {
+    // `--show-prefix` prints nothing exactly at the top of a checkout, and a
+    // path inside one otherwise.
+    let prefix = Command::new("git")
+        .args(["rev-parse", "--show-prefix"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !prefix.status.success() || !prefix.stdout.iter().all(u8::is_ascii_whitespace) {
         return None;
     }
     if let Some(head) = git(dir, &["rev-parse", "--git-path", "HEAD"]) {

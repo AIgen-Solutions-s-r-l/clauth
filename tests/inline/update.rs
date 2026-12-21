@@ -1813,7 +1813,7 @@ fn a_non_fork_build_gate_keeps_the_saved_toggle_and_env_rules() {
 
 #[test]
 fn this_source_is_a_fork_build_and_test_builds_see_the_gate_on() {
-    assert!(FORK_BUILD, "the AIgen fork ships with self-update off");
+    const { assert!(FORK_BUILD, "the AIgen fork ships with self-update off") };
     assert!(!fork_in_effect(), "test builds keep the updater's gate on");
 }
 
