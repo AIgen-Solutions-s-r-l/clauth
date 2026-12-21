@@ -701,6 +701,9 @@ pub(crate) struct StartArgs {
     /// Print the account a start would launch on, and why, without launching it.
     #[arg(long)]
     pub(crate) explain: bool,
+    /// With --explain, print the pick and the walk behind it as one JSON object.
+    #[arg(long, requires = "explain")]
+    pub(crate) json: bool,
     /// Profile to launch under.
     #[arg(required_unless_present = "auto")]
     pub(crate) profile: Option<String>,

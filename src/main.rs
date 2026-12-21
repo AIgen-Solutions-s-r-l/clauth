@@ -367,6 +367,12 @@ fn dispatch(cli: Cli) -> Result<()> {
     }
 
     match command {
+        Command::Start(a) if a.json => cmd_start_explain_json(
+            &a.target(),
+            &a.passthrough(),
+            a.isolation(),
+            a.with_fallback,
+        ),
         Command::Start(a) => cmd_start(
             &a.target(),
             &a.passthrough(),
@@ -979,17 +985,27 @@ fn cmd_completions(target: &str, shell: Option<&str>) -> Result<()> {
     completions::print_script(target)
 }
 
-fn cmd_start(
+/// What `clauth start`'s target resolves to, before [`start::admit`].
+enum ResolvedStart {
+    /// A codex profile, its quarantine check already passed.
+    Codex(String),
+    Claude {
+        name: ProfileName,
+        rows: Vec<fallback::StartCandidate>,
+        pick: Option<usize>,
+        demand: Vec<String>,
+    },
+}
+
+/// The account a start names or `--auto` picks, shared by the launch, the prose
+/// `--explain` and its `--json` form.
+fn resolve_start(
+    config: &AppConfig,
     target: &cli::StartTarget,
     rest: &[String],
     isolation: Isolation,
     follows_chain: bool,
-    explain_only: bool,
-) -> Result<()> {
-    platform::init();
-    runtime::gc_stale_runtimes();
-    let config = load_config()?;
-
+) -> Result<ResolvedStart> {
     let (name, rows, pick, demand) = match target {
         cli::StartTarget::Named(raw) => {
             let Some(canonical) = config.canonical_name(raw) else {
@@ -1004,18 +1020,14 @@ fn cmd_start(
                     // `admit` there: an explained start names what a real one
                     // would do, never a target it would then refuse.
                     codex_auth::refuse_if_quarantined(&canonical)?;
-                    if explain_only {
-                        outln!("{}", format::start_pick_line(&canonical, &[]));
-                        return Ok(());
-                    }
-                    return start::run_codex(&config, &canonical, rest, isolation);
+                    return Ok(ResolvedStart::Codex(canonical));
                 }
-                return Err(unknown_profile_error(&config, raw));
+                return Err(unknown_profile_error(config, raw));
             };
             (ProfileName::from(canonical), Vec::new(), None, Vec::new())
         }
         cli::StartTarget::Auto => fallback::start_pick(
-            &config,
+            config,
             isolation,
             rest,
             start::process_model_env(),
@@ -1023,6 +1035,99 @@ fn cmd_start(
             std::env::current_dir().ok().as_deref(),
         )?,
     };
+    Ok(ResolvedStart::Claude {
+        name,
+        rows,
+        pick,
+        demand,
+    })
+}
+
+/// `clauth start --explain --json`: the prose `--explain` answer as one object
+/// on stdout. A refused start prints the object too, its sentence in `refusal`,
+/// and exits 1 with nothing on stderr for it.
+fn cmd_start_explain_json(
+    target: &cli::StartTarget,
+    rest: &[String],
+    isolation: Isolation,
+    follows_chain: bool,
+) -> Result<()> {
+    platform::init();
+    runtime::gc_stale_runtimes();
+    let config = load_config()?;
+
+    let mut picked = None;
+    let mut rows = Vec::new();
+    let mut pick = None;
+    let mut demand = Vec::new();
+    let mut refusal = None;
+    match resolve_start(&config, target, rest, isolation, follows_chain) {
+        Ok(ResolvedStart::Codex(name)) => picked = Some(name),
+        Ok(ResolvedStart::Claude {
+            name,
+            rows: walked,
+            pick: index,
+            demand: judged,
+        }) => {
+            match start::admit(&config, &name, isolation, follows_chain, rest) {
+                Ok(_) => picked = Some(name.as_str().to_string()),
+                Err(e) => refusal = Some(format!("{e:?}")),
+            }
+            (rows, pick, demand) = (walked, index, judged);
+        }
+        Err(e) => {
+            refusal = Some(format!("{e:?}"));
+            if let Ok(walk) = e.downcast::<fallback::NoHeadroom>() {
+                (rows, demand) = (walk.rows, walk.demand);
+            }
+        }
+    }
+
+    outln!(
+        "{}",
+        format::start_explain_json(&format::StartExplain {
+            picked: picked.as_deref(),
+            auto: matches!(target, cli::StartTarget::Auto),
+            demand: &demand,
+            walk_order: config.state.walk_order(),
+            rows: &rows,
+            pick,
+            refusal: refusal.as_deref(),
+        })
+    );
+    match refusal {
+        Some(_) => Err(FailureReported.into()),
+        None => Ok(()),
+    }
+}
+
+fn cmd_start(
+    target: &cli::StartTarget,
+    rest: &[String],
+    isolation: Isolation,
+    follows_chain: bool,
+    explain_only: bool,
+) -> Result<()> {
+    platform::init();
+    runtime::gc_stale_runtimes();
+    let config = load_config()?;
+
+    let (name, rows, pick, demand) =
+        match resolve_start(&config, target, rest, isolation, follows_chain)? {
+            ResolvedStart::Codex(canonical) => {
+                if explain_only {
+                    outln!("{}", format::start_pick_line(&canonical, &[]));
+                    return Ok(());
+                }
+                return start::run_codex(&config, &canonical, rest, isolation);
+            }
+            ResolvedStart::Claude {
+                name,
+                rows,
+                pick,
+                demand,
+            } => (name, rows, pick, demand),
+        };
 
     if explain_only {
         // Run the same refusals a real launch runs, so `--explain` answers what

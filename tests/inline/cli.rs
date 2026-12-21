@@ -429,6 +429,7 @@ fn start_args_accessors_map_flags_to_the_runtime_types() {
         with_fallback: false,
         auto: false,
         explain: false,
+        json: false,
         profile: Some("acme".into()),
         claude_args: Vec::new(),
     };
@@ -439,6 +440,7 @@ fn start_args_accessors_map_flags_to_the_runtime_types() {
         with_fallback: false,
         auto: false,
         explain: false,
+        json: false,
         profile: Some("acme".into()),
         claude_args: Vec::new(),
     };
@@ -786,8 +788,7 @@ fn chain_verbs_parse_their_arguments() {
         panic!("must parse");
     };
     assert_eq!(cmd, Some(ChainCommand::List { json: true }));
-    let Command::Chain { cmd } = command(&["chain", "add", "a", "b", "--at", "2", "--json"])
-    else {
+    let Command::Chain { cmd } = command(&["chain", "add", "a", "b", "--at", "2", "--json"]) else {
         panic!("must parse");
     };
     assert_eq!(
@@ -833,7 +834,8 @@ fn chain_walk_order_takes_no_mode_or_one_known_mode() {
             json: false,
         })
     );
-    let Command::Chain { cmd } = command(&["chain", "walk-order", "most-weekly-headroom", "--json"])
+    let Command::Chain { cmd } =
+        command(&["chain", "walk-order", "most-weekly-headroom", "--json"])
     else {
         panic!("must parse");
     };
@@ -845,7 +847,10 @@ fn chain_walk_order_takes_no_mode_or_one_known_mode() {
         })
     );
     assert_eq!(parse_exit_code(&["chain", "walk-order", "sideways"]), 2);
-    assert_eq!(parse_exit_code(&["chain", "walk-order", "chain", "chain"]), 2);
+    assert_eq!(
+        parse_exit_code(&["chain", "walk-order", "chain", "chain"]),
+        2
+    );
 }
 
 #[test]
@@ -13111,4 +13116,309 @@ mod unsaved_login_delete_question {
         );
         assert!(account_kept("a"), "the account stays");
     }
+}
+
+// ── `clauth start --explain --json` ────────────────────────────────────────
+
+/// One `clauth start …` run through parse, dispatch and the exit mapping, so
+/// the `--json` arm is the one a shell reaches: (exit code, stdout, stderr).
+fn run_start(args: &[&str]) -> (i32, String, String) {
+    let cli = parse(args).unwrap_or_else(|e| panic!("{args:?} must parse, got: {e}"));
+    let out = crate::out::OutCapture::new();
+    let err = crate::out::ErrCapture::new();
+    let code = {
+        let _out = out.capture_here();
+        let _err = err.capture_here();
+        crate::exit_code(crate::dispatch(cli))
+    };
+    (
+        code,
+        String::from_utf8(out.snapshot()).expect("utf8 stdout"),
+        String::from_utf8(err.snapshot()).expect("utf8 stderr"),
+    )
+}
+
+/// The one object a `--explain --json` run prints, with its exit code. Nothing
+/// else may reach stdout, and a refusal is not repeated on stderr.
+fn explain_json(args: &[&str]) -> (i32, serde_json::Value) {
+    let (code, stdout, stderr) = run_start(args);
+    assert_eq!(stderr, "", "{args:?}");
+    assert_eq!(stdout.lines().count(), 1, "{args:?}: {stdout}");
+    (code, serde_json::from_str(&stdout).expect("a JSON object"))
+}
+
+/// The object of a refused start: no pick, no marked row, exit 1.
+fn refused_json(args: &[&str]) -> serde_json::Value {
+    let (code, json) = explain_json(args);
+    assert_eq!(code, 1, "{args:?}");
+    assert_eq!(json["picked"], serde_json::Value::Null, "{args:?}");
+    let rows = json["candidates"].as_array().expect("candidates");
+    assert!(rows.iter().all(|r| r["picked"] == false), "{args:?}");
+    json
+}
+
+fn opus_member(name: &'static str, spent: &'static str) -> StartMember {
+    StartMember {
+        name,
+        default: Some("opus"),
+        env: &[],
+        spent,
+    }
+}
+
+fn write_five_hour_spent(name: &str) {
+    let mut usage = cmd_start_usage();
+    usage.five_hour.as_mut().expect("5h window").utilization = 100.0;
+    crate::profile_cache::write_profile_cache(
+        &crate::profile::ProfileName::from(name),
+        crate::profile_cache::USAGE_CACHE_FILE,
+        &usage,
+    );
+}
+
+/// The whole object for a pick, key order included.
+#[test]
+fn start_explain_json_reports_the_pick() {
+    let sb = crate::testutil::HomeSandbox::new();
+    let _env = no_model_env(&sb);
+    seed_start_members(serde_json::json!({}), &[opus_member("alice", "7d fable")]);
+
+    let (code, stdout, stderr) = run_start(&["start", "--auto", "--explain", "--json"]);
+    assert_eq!((code, stderr.as_str()), (0, ""));
+    assert_eq!(
+        stdout,
+        "{\"schema\":1,\"picked\":\"alice\",\"auto\":true,\"demand\":[\"opus\"],\
+         \"walk_order\":\"chain\",\"candidates\":[{\"name\":\"alice\",\"picked\":true,\
+         \"blocked\":null,\"detail\":null,\"fresh\":true,\"stale\":false,\"no_poll\":null,\
+         \"usage_age_secs\":240}],\"refusal\":null}\n"
+    );
+}
+
+/// Blocked members keep their place in chain order with their code and the
+/// prose verdict as `detail`, and the walk order is the configured one.
+#[test]
+fn start_explain_json_lists_blocked_members_in_walk_row_order() {
+    let sb = crate::testutil::HomeSandbox::new();
+    let _env = no_model_env(&sb);
+    seed_start_members(
+        serde_json::json!({}),
+        &[
+            opus_member("scoped", "7d opus"),
+            opus_member("hot", "7d fable"),
+            opus_member("clear", "7d fable"),
+        ],
+    );
+    write_five_hour_spent("hot");
+    let mut state = crate::profile::load_config().unwrap().state;
+    state.walk_order = Some(crate::profile::WalkOrder::MostWeeklyHeadroom);
+    crate::profile::save_app_state(&state).unwrap();
+
+    let (code, json) = explain_json(&["start", "--auto", "--explain", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(json["picked"], "clear");
+    assert_eq!(json["walk_order"], "most-weekly-headroom");
+    assert_eq!(json["refusal"], serde_json::Value::Null);
+    let rows: Vec<_> = json["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().unwrap(),
+                r["picked"].as_bool().unwrap(),
+                r["blocked"].as_str(),
+                r["detail"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "scoped",
+                false,
+                Some("scoped_spent"),
+                Some("7d opus 99%, other models ok")
+            ),
+            ("hot", false, Some("five_hour"), Some("5h 100%")),
+            ("clear", true, None, None),
+        ]
+    );
+}
+
+/// A named profile, claude or codex, has no walk: its canonical name alone.
+#[test]
+fn start_explain_json_reports_a_named_profile_without_a_walk() {
+    let sb = crate::testutil::HomeSandbox::new();
+    let _env = no_model_env(&sb);
+    seed_start_members(serde_json::json!({}), &[opus_member("alice", "7d fable")]);
+    crate::testutil::write_codex_roster(&["cx"]);
+
+    for (typed, canonical) in [("ALICE", "alice"), ("CX", "cx")] {
+        let (code, json) = explain_json(&["start", typed, "--explain", "--json"]);
+        assert_eq!(code, 0, "{typed}");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "schema": 1,
+                "picked": canonical,
+                "auto": false,
+                "demand": [],
+                "walk_order": "chain",
+                "candidates": [],
+                "refusal": null,
+            }),
+            "{typed}"
+        );
+    }
+}
+
+#[test]
+fn start_explain_json_refuses_an_empty_and_a_dangling_chain() {
+    let _sb = crate::testutil::HomeSandbox::new();
+    let args = ["start", "--auto", "--explain", "--json"];
+    let json = refused_json(&args);
+    assert_eq!(
+        json["refusal"],
+        "--auto picks from the fallback chain and it is empty; add accounts on the fallback tab of the `clauth` TUI, or name one"
+    );
+    assert_eq!(json["candidates"], serde_json::json!([]));
+
+    crate::profile::save_app_state(&crate::profile::AppState {
+        fallback_chain: vec![crate::profile::ProfileName::from("gone")],
+        ..crate::profile::AppState::default()
+    })
+    .unwrap();
+    assert_eq!(
+        refused_json(&args)["refusal"],
+        "--auto found no chain member that exists (gone)"
+    );
+}
+
+/// No headroom: the rows come with the refusal, whose text is what the prose
+/// path prints on stderr.
+#[test]
+fn start_explain_json_keeps_the_rows_when_no_member_has_headroom() {
+    let sb = crate::testutil::HomeSandbox::new();
+    let _env = no_model_env(&sb);
+    seed_start_members(serde_json::json!({}), &[opus_member("a", "7d opus")]);
+
+    let (code, stdout, stderr) = run_start(&["start", "--auto", "--explain"]);
+    assert_eq!((code, stdout.as_str()), (1, ""));
+
+    let json = refused_json(&["start", "--auto", "--explain", "--json"]);
+    let refusal = json["refusal"].as_str().unwrap();
+    assert_eq!(stderr, format!("Error: {refusal}\n"));
+    assert_eq!(
+        refusal,
+        "--auto found no chain member with headroom for opus\n  a  7d opus 99%, other models ok   usage 4m ago"
+    );
+    assert_eq!(json["demand"], serde_json::json!(["opus"]));
+    assert_eq!(json["candidates"][0]["blocked"], "scoped_spent");
+}
+
+/// `admit` refusing after the walk picked a member still hands the rows on.
+#[test]
+fn start_explain_json_reports_an_admit_refusal() {
+    let sb = crate::testutil::HomeSandbox::new();
+    let _env = no_model_env(&sb);
+    seed_start_members(serde_json::json!({}), &[opus_member("a", "7d fable")]);
+
+    let json = refused_json(&["start", "--auto", "--with-fallback", "--explain", "--json"]);
+    assert_eq!(
+        json["refusal"],
+        "'a': --with-fallback needs a second account in the fallback chain to move to; add one on the fallback tab of the `clauth` TUI, or start without it"
+    );
+    assert_eq!(json["candidates"][0]["name"], "a");
+    assert_eq!(json["candidates"][0]["blocked"], serde_json::Value::Null);
+
+    let mut config = crate::profile::load_config().unwrap();
+    seed_blank_profile(&mut config, "off");
+    crate::actions::disable_profile(&mut config, &crate::profile::ProfileName::from("off"))
+        .unwrap();
+    let json = refused_json(&["start", "off", "--explain", "--json"]);
+    assert_eq!(json["refusal"], "'off': account is disabled");
+    assert_eq!(json["auto"], false);
+}
+
+#[test]
+fn start_explain_json_refuses_a_codex_start() {
+    let _home = crate::testutil::HomeSandbox::new();
+    crate::testutil::write_codex_roster(&["cx"]);
+
+    let json = refused_json(&["start", "--with-fallback", "cx", "--explain", "--json"]);
+    assert_eq!(
+        json["refusal"],
+        crate::start::StartRefusal::CodexWithFallback.to_string()
+    );
+
+    crate::testutil::write_codex_store(
+        "cx",
+        &crate::testutil::codex_auth_body(&crate::testutil::jwt_with_exp(1_700_000_060), "rt.a"),
+    );
+    let expired = |_t: &str| -> Result<
+        crate::codex_auth::CodexTokenResponse,
+        crate::codex_auth::CodexRefreshError,
+    > { Err(crate::codex_auth::CodexRefreshError::Dead("expired")) };
+    crate::codex_auth::standby_pass(
+        "cx",
+        1_700_000_000_000,
+        "2026-08-13T00:00:00Z".into(),
+        &expired,
+        &crate::testutil::fresh_activity(),
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    let json = refused_json(&["start", "cx", "--explain", "--json"]);
+    assert_eq!(
+        json["refusal"],
+        "'cx': codex chain is broken (expired since 2026-08-13T00:00:00Z), \
+         run `clauth login cx --codex --browser`"
+    );
+}
+
+/// The prose path exits 2 on an unknown name; the JSON form answers every
+/// refused start with 1.
+#[test]
+fn start_explain_json_reports_an_unknown_profile() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let (code, stdout, stderr) = run_start(&["start", "nobody", "--explain"]);
+    assert_eq!((code, stdout.as_str()), (2, ""));
+
+    let json = refused_json(&["start", "nobody", "--explain", "--json"]);
+    let refusal = json["refusal"].as_str().unwrap();
+    assert_eq!(stderr, format!("Error: {refusal}\n"));
+}
+
+/// The prose pick and walk, byte for byte.
+#[test]
+fn start_explain_prose_is_unchanged_beside_the_json_form() {
+    let sb = crate::testutil::HomeSandbox::new();
+    let _env = no_model_env(&sb);
+    seed_start_members(
+        serde_json::json!({}),
+        &[opus_member("a", "7d opus"), opus_member("b", "7d fable")],
+    );
+
+    let (code, stdout, stderr) = run_start(&["start", "--auto", "--explain"]);
+    assert_eq!((code, stderr.as_str()), (0, ""));
+    assert_eq!(
+        stdout,
+        "would start on 'b' for opus\n  a  7d opus 99%, other models ok   usage 4m ago\n* b  ok                             usage 4m ago\n"
+    );
+}
+
+#[test]
+fn start_json_needs_explain_and_stays_passthrough_after_claude_args() {
+    for args in [
+        &["start", "--auto", "--json"][..],
+        &["start", "--json", "acme"],
+        &["start", "acme", "--json"],
+    ] {
+        assert_eq!(parse_exit_code(args), 2, "{args:?}");
+    }
+    let Command::Start(a) = command(&["start", "acme", "-p", "hi", "--json"]) else {
+        panic!("must parse");
+    };
+    assert!(!a.json);
+    assert_eq!(a.claude_args, ["-p", "hi", "--json"]);
 }

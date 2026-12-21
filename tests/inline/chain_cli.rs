@@ -128,7 +128,10 @@ fn add_refuses_a_disabled_profile_and_a_duplicate_argument() {
     let before = std::fs::read(state_path()).unwrap();
     // A valid name first: the ineligible one still refuses the whole command.
     let err = chain_add(&names(&["beta", "delta"]), None).unwrap_err();
-    assert!(refusal_text(&err).contains("'delta' is disabled"), "{err:?}");
+    assert!(
+        refusal_text(&err).contains("'delta' is disabled"),
+        "{err:?}"
+    );
     let err = chain_add(&names(&["beta", "beta"]), None).unwrap_err();
     assert!(refusal_text(&err).contains("more than once"), "{err:?}");
     assert_eq!(std::fs::read(state_path()).unwrap(), before);

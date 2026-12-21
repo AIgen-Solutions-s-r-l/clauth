@@ -21,14 +21,18 @@ const BASH_TEMPLATE: &str = r#"_clauth() {
     elif [ "${COMP_WORDS[1]}" = "login" ] && [ "${cur:0:2}" = "--" ]; then
         COMPREPLY=( $(compgen -W "__CLATHA_LOGIN_FLAGS__" -- "${cur}") )
     elif [ "${COMP_WORDS[1]}" = "start" ] && [ "${cur:0:2}" = "--" ]; then
-        COMPREPLY=( $(compgen -W "--isolated --with-fallback --auto --explain" -- "${cur}") )
+        COMPREPLY=( $(compgen -W "--isolated --with-fallback --auto --explain --json" -- "${cur}") )
     elif [ "${COMP_WORDS[1]}" = "daemon" ] && [ "${cur:0:2}" = "--" ]; then
         COMPREPLY=( $(compgen -W "--standby --no-standby --replace --status --listen --cert --key --dump-openapi" -- "${cur}") )
-    elif [ "${COMP_WORDS[1]}" = "start" ] && { [ "$prev" = "--isolated" ] || [ "$prev" = "--explain" ]; } && ! printf '%s\n' "${COMP_WORDS[@]:2:COMP_CWORD-2}" | grep -vxE -- '--(isolated|explain)' >/dev/null; then
+    elif [ "${COMP_WORDS[1]}" = "start" ] && { [ "$prev" = "--isolated" ] || [ "$prev" = "--explain" ] || [ "$prev" = "--json" ]; } && ! printf '%s\n' "${COMP_WORDS[@]:2:COMP_CWORD-2}" | grep -vxE -- '--(isolated|explain|json)' >/dev/null; then
         local profiles codex
         profiles=$(clauth __complete 2>/dev/null)
         codex=$(clauth __complete --codex 2>/dev/null)
         COMPREPLY=( $(compgen -W "${profiles} ${codex}" -- "${cur}") )
+    elif [ "${COMP_WORDS[1]}" = "start" ] && [ "$prev" = "--json" ] && ! printf '%s\n' "${COMP_WORDS[@]:2:COMP_CWORD-2}" | grep -vxE -- '--(isolated|with-fallback|explain|json)' >/dev/null; then
+        local profiles
+        profiles=$(clauth __complete 2>/dev/null)
+        COMPREPLY=( $(compgen -W "${profiles}" -- "${cur}") )
     elif [ "$prev" = "--isolated" ] || [ "$prev" = "--with-fallback" ] || [ "$prev" = "--profile" ] || [ "$prev" = "--explain" ]; then
         local profiles
         profiles=$(clauth __complete 2>/dev/null)
@@ -195,16 +199,17 @@ _clauth() {
         [[ "${words[2]}" == start ]] && _values 'flag' '--isolated[clean isolated runtime; drops operator config]' \
             '--with-fallback[follow the fallback chain; needs a running daemon]' \
             '--auto[pick the account by the models this session may run]' \
-            '--explain[print the account that would be launched, without launching]'
+            '--explain[print the account that would be launched, without launching]' \
+            '--json[with --explain, print the pick as JSON]'
     elif (( CURRENT == 3 )) && [[ "${words[2]}" == limit-reset ]]; then
         local -a profiles
         profiles=(${(f)"$(clauth __complete --codex 2>/dev/null; clauth __complete 2>/dev/null)"})
         _describe 'profile' profiles
-    elif (( CURRENT >= 4 )) && [[ "${words[2]}" == start ]] && (( ! ${#${(@)words[3,CURRENT-1]:#(--isolated|--with-fallback|--explain)}} )); then
+    elif (( CURRENT >= 4 )) && [[ "${words[2]}" == start ]] && (( ! ${#${(@)words[3,CURRENT-1]:#(--isolated|--with-fallback|--explain|--json)}} )); then
         local -a profiles codex
         local ret=1
         profiles=(${(f)"$(clauth __complete 2>/dev/null)"})
-        (( ! ${#${(@)words[3,CURRENT-1]:#(--isolated|--explain)}} )) && codex=(${(f)"$(clauth __complete --codex 2>/dev/null)"})
+        (( ! ${#${(@)words[3,CURRENT-1]:#(--isolated|--explain|--json)}} )) && codex=(${(f)"$(clauth __complete --codex 2>/dev/null)"})
         _describe 'profile' profiles && ret=0
         _describe 'codex' codex && ret=0
         return ret
@@ -371,7 +376,7 @@ function __clauth_start_takes_name
     set -l rest (commandline -opc)[3..]
     while set -q rest[1]
         switch $rest[1]
-            case --isolated --explain
+            case --isolated --explain --json
                 set -e rest[1]
             case --theme
                 set -e rest[1]
@@ -461,6 +466,7 @@ complete -c clauth -f -n "__fish_seen_subcommand_from start" -a --isolated -d "C
 complete -c clauth -f -n "__fish_seen_subcommand_from start" -a --with-fallback -d "Follow the fallback chain; needs a running daemon"
 complete -c clauth -f -n "__fish_seen_subcommand_from start" -a --auto -d "Pick the account by the models this session may run"
 complete -c clauth -f -n "__fish_seen_subcommand_from start" -a --explain -d "Print the account that would be launched, without launching"
+complete -c clauth -f -n "__fish_seen_subcommand_from start" -a --json -d "With --explain, print the pick as JSON"
 complete -c clauth -f -n "__fish_seen_subcommand_from which" -a --json -d "Emit JSON"
 complete -c clauth -f -n "__fish_seen_subcommand_from which" -a --pid -d "Resolve the account a running process spends"
 complete -c clauth -f -n "__fish_seen_subcommand_from sessions" -a --json -d "Emit the stable machine-readable array"
