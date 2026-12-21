@@ -1788,3 +1788,48 @@ fn the_daemon_spawn_starts_the_loop_the_saved_toggle_allows() {
         ]
     );
 }
+
+// ── fork build: the gate is closed whatever the setting and env say ────────
+
+#[test]
+fn a_fork_build_gate_is_closed_whatever_the_setting_and_env_say() {
+    for saved in [true, false] {
+        for env in [None, Some("0"), Some("1"), Some("yes")] {
+            assert!(
+                !gate_open(true, saved, env),
+                "fork build, saved {saved}, env {env:?} must stay closed"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_non_fork_build_gate_keeps_the_saved_toggle_and_env_rules() {
+    assert!(gate_open(false, true, None));
+    assert!(gate_open(false, true, Some("0")));
+    assert!(!gate_open(false, false, None));
+    assert!(!gate_open(false, true, Some("1")));
+}
+
+#[test]
+fn this_source_is_a_fork_build_and_test_builds_see_the_gate_on() {
+    assert!(FORK_BUILD, "the AIgen fork ships with self-update off");
+    assert!(!fork_in_effect(), "test builds keep the updater's gate on");
+}
+
+#[test]
+fn a_fork_build_starts_no_update_thread_for_the_tui_or_the_daemon() {
+    with_no_update_env(None, || {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        assert!(spawn_for(tx, true, true).is_none(), "TUI spawn, saved on");
+        assert!(
+            daemon_thread(true, true).is_none(),
+            "daemon spawn, saved on"
+        );
+        // The same inputs on a non-fork build do start the loop, so the
+        // `None`s above come from the fork decision alone.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        assert!(spawn_for(tx, true, false).is_some());
+        assert!(daemon_thread(true, false).is_some());
+    });
+}

@@ -1088,6 +1088,11 @@ pub(crate) struct StatusBody {
     /// codex roster, which are otherwise byte-identical.
     #[serde(default)]
     pub(crate) clauth_version: String,
+    /// Additive: which build wrote the feed, `"aigen <short-sha>"` or
+    /// `"aigen"` (the fork marker `clauth --version` prints). Separate from
+    /// `clauth_version`, which stays the bare crate version readers compare.
+    #[serde(default)]
+    pub(crate) build: String,
     /// Additive: the managed shunt gateway, the object `GET /api/v1/gateway`
     /// serves. `default` so a reader stays additive-tolerant of an older
     /// writer.
@@ -1272,6 +1277,7 @@ pub(crate) fn build_status_impl(
         codex_wrap_off: body_codex.switch_off_when_spent(),
         refresh_interval_ms: interval_ms,
         clauth_version: env!("CARGO_PKG_VERSION").to_string(),
+        build: env!("CLAUTH_BUILD").to_string(),
         gateway: Some(slot_or_record(live.and_then(|s| s.gateway))),
         proxies: super::proxies::entries(live.and_then(|s| s.proxies)),
         tps: if own_stamp { tps_slot() } else { None },

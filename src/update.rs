@@ -381,13 +381,36 @@ struct Asset {
 /// The version this binary is, read off the manifest at build time.
 pub(crate) const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The one shared update gate: the persisted `[update].auto_update` setting
+/// Whether this is the AIgen fork's build, which never self-updates. The
+/// updater's pinned minisign key and its release listing
+/// (`uwuclxdy/clauth`) are upstream's, and this fork publishes no releases: an
+/// installed fork build that followed them would be replaced by an upstream
+/// binary the day upstream tags one, and the fork's features would vanish.
+/// Flip to `false` to re-enable self-update. Test builds read it as `false`
+/// through [`updates_enabled`], so the updater's own tests keep running with
+/// the gate on; the fork decision is tested through [`gate_open`].
+pub(crate) const FORK_BUILD: bool = true;
+
+/// The gate's decision from its three inputs, pure so a test poses a fork
+/// build without touching the constant: a fork build is closed whatever the
+/// saved setting and `CLAUTH_NO_UPDATE` say; otherwise the saved setting AND
+/// `CLAUTH_NO_UPDATE` unset or not `"1"`.
+fn gate_open(fork_build: bool, saved_auto_update: bool, no_update_env: Option<&str>) -> bool {
+    !fork_build && saved_auto_update && no_update_env != Some("1")
+}
+
+/// The one shared update gate: closed in a fork build ([`FORK_BUILD`], except
+/// in test builds), else the persisted `[update].auto_update` setting
 /// (default on — an absent table means on) AND `CLAUTH_NO_UPDATE` unset or
 /// not `"1"`. Every consumer — [`spawn`], each round of [`run_loop`] and
 /// `herdr::heal_detached` — routes through this so the env kill-switch and the
 /// saved toggle never disagree.
 pub(crate) fn updates_enabled(saved_auto_update: bool) -> bool {
-    saved_auto_update && env::var(NO_UPDATE_ENV).as_deref() != Ok("1")
+    gate_open(
+        fork_in_effect(),
+        saved_auto_update,
+        env::var(NO_UPDATE_ENV).ok().as_deref(),
+    )
 }
 
 /// [`run_loop`] as [`spawn`]'s thread runs it: the saved toggle read fresh
@@ -435,7 +458,22 @@ fn start_update_thread(body: impl FnOnce() + Send + 'static) -> io::Result<JoinH
 /// cannot start (one line is logged, and the process runs on without update
 /// checks until it restarts).
 pub(crate) fn spawn(tx: Sender<UpdateEvent>, saved_auto_update: bool) -> Option<UpdateThread> {
-    if !updates_enabled(saved_auto_update) {
+    spawn_for(tx, saved_auto_update, fork_in_effect())
+}
+
+/// [`FORK_BUILD`] as the gate reads it: test builds see `false`.
+pub(crate) fn fork_in_effect() -> bool {
+    FORK_BUILD && !cfg!(test)
+}
+
+/// [`spawn`] with the fork decision passed in, so a test poses a fork build.
+fn spawn_for(
+    tx: Sender<UpdateEvent>,
+    saved_auto_update: bool,
+    fork_build: bool,
+) -> Option<UpdateThread> {
+    let no_update = env::var(NO_UPDATE_ENV).ok();
+    if !gate_open(fork_build, saved_auto_update, no_update.as_deref()) {
         return None;
     }
     let gate = Arc::new(ReplaceGate::new());
@@ -462,13 +500,18 @@ pub(crate) fn spawn(tx: Sender<UpdateEvent>, saved_auto_update: bool) -> Option<
 /// toggle. Nothing reads its events, so its log lines are its whole output;
 /// detached, it lives as long as the daemon.
 pub(crate) fn spawn_for_daemon() {
-    let (tx, _) = std::sync::mpsc::channel();
-    let thread = spawn(tx, saved_auto_update());
+    let thread = daemon_thread(saved_auto_update(), fork_in_effect());
     // A test build's loop returns before any request, so this line is the
     // daemon start's only trace of the spawn and its start gate's verdict.
     #[cfg(test)]
     logline!("the update spawn ran (loop started: {})", thread.is_some());
     drop(thread);
+}
+
+/// The daemon's update thread, if its gate lets one start.
+fn daemon_thread(saved_auto_update: bool, fork_build: bool) -> Option<UpdateThread> {
+    let (tx, _) = std::sync::mpsc::channel();
+    spawn_for(tx, saved_auto_update, fork_build)
 }
 
 /// Set while this process's own self-update is replacing, or has replaced, the

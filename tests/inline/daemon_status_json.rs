@@ -71,6 +71,8 @@ fn build_status_top_level_shape_and_active() {
             "active_profile",
             "binary_removed",
             "binary_replaced",
+            // Additive: the fork build marker, beside `clauth_version`.
+            "build",
             "clauth_version",
             "codex_fallback_chain",
             "codex_wrap_off",
@@ -1885,6 +1887,12 @@ fn the_codex_surface_is_additive_and_appended() {
         2,
         "the codex chain is published beside the claude one"
     );
+    assert_eq!(v["clauth_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["build"], env!("CLAUTH_BUILD"));
+    assert!(
+        v["build"].as_str().is_some_and(|b| b.starts_with("aigen")),
+        "the feed names the fork build"
+    );
     assert!(
         v["clauth_version"].as_str().is_some_and(|s| !s.is_empty()),
         "the writer names itself, so an old daemon is distinguishable from an empty roster"
@@ -2345,6 +2353,7 @@ fn status_body_matches_legacy_json_bytes() {
         codex_wrap_off: true,
         refresh_interval_ms: 300_000,
         clauth_version: "9.9.9".to_string(),
+        build: "aigen".to_string(),
         gateway: None,
         proxies: Vec::new(),
         tps: None,
@@ -2497,7 +2506,7 @@ fn status_body_matches_legacy_json_bytes() {
         r#"{"schema":2,"generated_at":"2026-09-13T00:00:00Z","active_profile":"work","#,
         r#""pending_switch":"later","wrap_off":true,"active_codex_profile":"cx","#,
         r#""codex_fallback_chain":["cx"],"codex_wrap_off":true,"refresh_interval_ms":300000,"#,
-        r#""clauth_version":"9.9.9","gateway":null,"proxies":[],"tps":null,"#,
+        r#""clauth_version":"9.9.9","build":"aigen","gateway":null,"proxies":[],"tps":null,"#,
         r#""credit_billed_families":["fable","mythos"],"binary_replaced":true,"binary_removed":true,"listen":{"host":"box.example.net","port":8443},"profiles":["#,
         r#"{"name":"all-some","active":true,"rolling_token":true,"provider":"anthropic","#,
         r#""base_url":"https://api.anthropic.com","tier":"Max 5x","harness":"claude","has_live_session":true,"#,
@@ -2543,6 +2552,7 @@ fn status_body_matches_legacy_json_bytes() {
         codex_wrap_off: false,
         refresh_interval_ms: 60_000,
         clauth_version: "9.9.9".to_string(),
+        build: "aigen".to_string(),
         gateway: None,
         proxies: Vec::new(),
         tps: None,
@@ -2556,7 +2566,7 @@ fn status_body_matches_legacy_json_bytes() {
         r#"{"schema":2,"generated_at":"2026-09-13T00:00:00Z","active_profile":null,"#,
         r#""pending_switch":null,"wrap_off":false,"active_codex_profile":null,"#,
         r#""codex_fallback_chain":[],"codex_wrap_off":false,"refresh_interval_ms":60000,"#,
-        r#""clauth_version":"9.9.9","gateway":null,"proxies":[],"tps":null,"#,
+        r#""clauth_version":"9.9.9","build":"aigen","gateway":null,"proxies":[],"tps":null,"#,
         r#""credit_billed_families":[],"binary_replaced":false,"binary_removed":false,"listen":null,"profiles":[]}"#,
     );
     assert_eq!(serde_json::to_string(&body).unwrap(), expected);

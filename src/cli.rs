@@ -24,7 +24,7 @@ pub(crate) const DEFAULT_LISTEN: &str = "0.0.0.0:8443";
 #[derive(Parser, Debug)]
 #[command(
     name = "clauth",
-    version,
+    version = env!("CLAUTH_VERSION_STRING"),
     about = "launcher and account manager for claude code",
     after_help = "With no command, clauth launches the TUI; `clauth <profile>` switches to that account and exits \
                   (deprecated, use `clauth switch <name>`). \
