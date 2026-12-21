@@ -41,8 +41,9 @@ pub(crate) use scheduler::{
 pub(crate) use scheduler::CLAUTH_TEST_RUN_SCHEDULER;
 
 pub(crate) use burn::{
-    BURN_GAP_CUT_MS, BURN_LOOKBACK_MS, BURN_MIN_SAMPLES, WalletRate, WalletSample,
-    compute_burn_rates_from_history, funded_wallet_rate, project_utilization,
+    BURN_GAP_CUT_MS, BURN_LOOKBACK_MS, BURN_MIN_SAMPLES, PublishedBurn, WalletRate, WalletSample,
+    burn_rate_eta, compute_burn_rates_from_history, funded_wallet_rate, project_utilization,
+    published_five_hour_burn,
 };
 #[cfg(test)]
 pub(crate) use codex::{clear_codex_usage_url_override, set_codex_usage_url_override};

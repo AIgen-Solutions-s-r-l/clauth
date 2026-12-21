@@ -104,7 +104,11 @@ fn build_status_top_level_shape_and_active() {
     assert_eq!(
         per,
         [
+            // Additive: the stored access token's expiry, the stamp alone.
+            "access_token_expires_at",
             "active",
+            // Additive: when the login was flagged broken.
+            "auth_broken_since",
             "auth_status",
             "auto_start",
             // Additive (interleaved auto-start queue): the
@@ -113,6 +117,8 @@ fn build_status_top_level_shape_and_active() {
             "auto_start_queue",
             "base_url",
             "bell_threshold",
+            // Additive: the 5h burn rate and projected exhaustion.
+            "burn",
             // Additive (#93): the usage-credit cap, no dollar amounts.
             "credit_capped",
             // Additive: the account's disabled flag, on every body.
@@ -2408,6 +2414,13 @@ fn status_body_matches_legacy_json_bytes() {
                     kind: "renews".to_string(),
                     date: "2026-10-15".to_string(),
                 }),
+                auth_broken_since: Some("2026-09-12T22:00:00+00:00".to_string()),
+                access_token_expires_at: Some("2026-09-13T08:00:00+00:00".to_string()),
+                burn: Some(BurnEntry {
+                    window: "5h".to_string(),
+                    rate_pct_per_hour: 12.5,
+                    exhausts_at: Some("2026-09-13T04:00:00+00:00".to_string()),
+                }),
             },
             ProfileEntry {
                 name: "all-none".into(),
@@ -2438,6 +2451,9 @@ fn status_body_matches_legacy_json_bytes() {
                 limit_resets_read_at: None,
                 disabled: false,
                 plan_end: None,
+                auth_broken_since: None,
+                access_token_expires_at: None,
+                burn: None,
             },
             ProfileEntry {
                 name: "null-stamp".into(),
@@ -2471,6 +2487,9 @@ fn status_body_matches_legacy_json_bytes() {
                 limit_resets_read_at: None,
                 disabled: false,
                 plan_end: None,
+                auth_broken_since: None,
+                access_token_expires_at: None,
+                burn: None,
             },
         ],
     };
@@ -2491,20 +2510,25 @@ fn status_body_matches_legacy_json_bytes() {
         r#""third_party":{"available":true},"spend":{"enabled":true,"percent":62.0},"#,
         r#""extra_usage":{"enabled":true,"percent":12.428},"credit_capped":false,"limit_resets":3,"#,
         r#""limit_resets_read_at":"2026-09-12T23:40:00+00:00","disabled":false,"#,
-        r#""plan_end":{"kind":"renews","date":"2026-10-15"}},"#,
+        r#""plan_end":{"kind":"renews","date":"2026-10-15"},"#,
+        r#""auth_broken_since":"2026-09-12T22:00:00+00:00","#,
+        r#""access_token_expires_at":"2026-09-13T08:00:00+00:00","#,
+        r#""burn":{"window":"5h","rate_pct_per_hour":12.5,"exhausts_at":"2026-09-13T04:00:00+00:00"}},"#,
         r#"{"name":"all-none","active":false,"rolling_token":false,"provider":"anthropic","#,
         r#""base_url":null,"tier":null,"harness":"claude","has_live_session":false,"auth_status":"ok","#,
         r#""fetch_status":null,"stale":false,"fetched_at":null,"next_refresh_at":null,"#,
         r#""auto_start":false,"auto_start_queue":null,"bell_threshold":null,"fallback":null,"#,
         r#""windows":[],"third_party":null,"spend":null,"extra_usage":null,"credit_capped":false,"limit_resets":null,"#,
-        r#""limit_resets_read_at":null,"disabled":false,"plan_end":null},"#,
+        r#""limit_resets_read_at":null,"disabled":false,"plan_end":null,"#,
+        r#""auth_broken_since":null,"access_token_expires_at":null,"burn":null},"#,
         r#"{"name":"null-stamp","active":false,"rolling_token":false,"provider":"anthropic","#,
         r#""base_url":null,"tier":null,"harness":"codex","has_live_session":false,"auth_status":"ok","#,
         r#""fetch_status":null,"stale":false,"fetched_at":null,"next_refresh_at":null,"#,
         r#""auto_start":true,"auto_start_queue":{"position":2,"next_open_at":null},"#,
         r#""bell_threshold":null,"fallback":null,"windows":[],"third_party":null,"spend":null,"#,
         r#""extra_usage":null,"credit_capped":false,"limit_resets":null,"#,
-        r#""limit_resets_read_at":null,"disabled":false,"plan_end":null}]}"#,
+        r#""limit_resets_read_at":null,"disabled":false,"plan_end":null,"#,
+        r#""auth_broken_since":null,"access_token_expires_at":null,"burn":null}]}"#,
     );
     assert_eq!(serde_json::to_string(&body).unwrap(), expected);
 
@@ -5153,4 +5177,218 @@ fn status_line_readings_inside_the_threshold_keep_an_account_current() {
         let v = status_value(&config, interval_ms, None, false);
         assert_eq!(v["profiles"][0]["stale"], stale, "{case}");
     }
+}
+
+// ── login health and burn ─────────────────────────────────────────────────────
+
+const HOUR_MS: u64 = 60 * 60 * 1000;
+
+fn window_5h(utilization: f64, resets_in_secs: i64) -> crate::usage::UsageWindow {
+    crate::usage::UsageWindow {
+        utilization,
+        resets_at: Some(crate::usage::epoch_secs_to_iso(
+            crate::usage::now_epoch_secs() + resets_in_secs,
+        )),
+    }
+}
+
+fn reading_5h(window: crate::usage::UsageWindow) -> UsageInfo {
+    UsageInfo {
+        five_hour: Some(window),
+        ..UsageInfo::default()
+    }
+}
+
+/// The published `burn` of one OAuth account whose cache reads `current` and
+/// whose series holds `samples` as `(minutes ago, utilization)`.
+fn burn_of(samples: &[(u64, f64)], current: f64, resets_in_secs: i64) -> serde_json::Value {
+    let _home = HomeSandbox::new();
+    let name = ProfileName::from("work");
+    // The cache writer refuses a profile the roster does not hold.
+    crate::profile::save_app_state(&AppState {
+        profiles: vec![name.clone()],
+        ..AppState::default()
+    })
+    .unwrap();
+    let window = window_5h(current, resets_in_secs);
+    let now = crate::usage::now_ms();
+    let history: Vec<(u64, UsageInfo)> = samples
+        .iter()
+        .map(|(ago, utilization)| {
+            let sample = crate::usage::UsageWindow {
+                utilization: *utilization,
+                ..window.clone()
+            };
+            (now - ago * 60 * 1000, reading_5h(sample))
+        })
+        .collect();
+    crate::testutil::write_usage_history(&name, &history);
+    crate::profile_cache::write_profile_cache(&name, USAGE_CACHE_FILE, &reading_5h(window));
+    let config = AppConfig {
+        state: AppState::default(),
+        profiles: vec![oauth_profile("work")],
+    };
+    status_value(&config, 300_000, None, false)["profiles"][0]["burn"].clone()
+}
+
+#[test]
+fn burn_publishes_the_rate_and_the_projected_exhaustion() {
+    let burn = burn_of(&[(9, 41.0), (6, 44.0), (3, 47.0)], 50.0, 4 * 3600);
+    assert_eq!(burn["window"], "5h");
+    let rate = burn["rate_pct_per_hour"].as_f64().unwrap();
+    assert!(rate > 30.0 && rate < 90.0, "about 60 %/h, got {rate}");
+    let exhausts = crate::usage::iso_to_epoch_secs(burn["exhausts_at"].as_str().unwrap()).unwrap();
+    let ahead = exhausts - crate::usage::now_epoch_secs();
+    assert!(ahead > 25 * 60 && ahead < 110 * 60, "got {ahead}s");
+}
+
+#[test]
+fn burn_keeps_the_rate_when_the_window_resets_first() {
+    let burn = burn_of(&[(9, 41.0), (6, 44.0), (3, 47.0)], 50.0, 5 * 60);
+    assert!(burn["rate_pct_per_hour"].as_f64().unwrap() > 0.0);
+    assert!(burn["exhausts_at"].is_null());
+}
+
+#[test]
+fn burn_is_null_with_too_few_samples() {
+    assert!(burn_of(&[(3, 47.0)], 50.0, 4 * 3600).is_null());
+}
+
+/// A flat series collapses to one distinct point, so there is no rate to show,
+/// as on the Overview.
+#[test]
+fn burn_is_null_for_a_flat_series() {
+    let flat = [(9, 50.0), (6, 50.0), (3, 50.0)];
+    assert!(burn_of(&flat, 50.0, 4 * 3600).is_null());
+}
+
+#[test]
+fn burn_is_null_once_the_window_has_reset() {
+    let samples = [(9, 41.0), (6, 44.0), (3, 47.0)];
+    assert!(burn_of(&samples, 50.0, -60).is_null());
+}
+
+/// The feed's entity tag ignores only `generated_at`: two builds of unchanged
+/// files within one clock step must publish one `burn`.
+#[test]
+fn published_burn_holds_still_within_a_clock_step() {
+    let _home = HomeSandbox::new();
+    let name = ProfileName::from("work");
+    let window = window_5h(50.0, 4 * 3600);
+    let step = (crate::usage::now_ms() / 60_000) * 60_000;
+    let history: Vec<(u64, UsageInfo)> = [(9, 41.0), (6, 44.0), (3, 47.0)]
+        .into_iter()
+        .map(|(ago, utilization)| {
+            let sample = crate::usage::UsageWindow {
+                utilization,
+                ..window.clone()
+            };
+            (step - ago * 60 * 1000, reading_5h(sample))
+        })
+        .collect();
+    crate::testutil::write_usage_history(&name, &history);
+    let at = |now| crate::usage::published_five_hour_burn(&name, &window, now);
+    assert!(at(step).is_some());
+    assert_eq!(at(step), at(step + 59_000));
+    assert_ne!(at(step), at(step + 60_000));
+}
+
+#[test]
+fn access_token_expiry_is_published_for_oauth_only() {
+    let _home = HomeSandbox::new();
+    let mut oauth = oauth_profile("oauth");
+    set_expiry(&mut oauth, 1_800_000_000_000);
+    let config = AppConfig {
+        state: AppState::default(),
+        profiles: vec![
+            oauth,
+            oauth_profile("undated"),
+            Profile::new(
+                "key".to_string(),
+                Some("https://example.invalid".to_string()),
+                Some("sk-key".to_string()),
+            ),
+        ],
+    };
+    let v = status_value(&config, 300_000, None, false);
+    assert_eq!(
+        v["profiles"][0]["access_token_expires_at"],
+        "2027-01-15T08:00:00+00:00"
+    );
+    assert!(v["profiles"][1]["access_token_expires_at"].is_null());
+    assert!(v["profiles"][2]["access_token_expires_at"].is_null());
+}
+
+#[test]
+fn auth_broken_since_is_published_only_beside_a_stamped_flag() {
+    let _home = HomeSandbox::new();
+    let mut config = AppConfig {
+        state: AppState::default(),
+        profiles: vec![
+            oauth_profile("stamped"),
+            oauth_profile("legacy"),
+            oauth_profile("healed"),
+        ],
+    };
+    config.state.auth_broken = vec!["stamped".into(), "legacy".into()];
+    // `healed`: an older clauth cleared the flag and left the entry.
+    config.state.auth_broken_since = BTreeMap::from([
+        ("stamped".to_string(), HOUR_MS),
+        ("healed".to_string(), HOUR_MS),
+    ]);
+    let v = status_value(&config, 300_000, None, false);
+    assert_eq!(
+        v["profiles"][0]["auth_broken_since"],
+        "1970-01-01T01:00:00+00:00"
+    );
+    assert_eq!(v["profiles"][1]["auth_status"], "broken");
+    assert!(v["profiles"][1]["auth_broken_since"].is_null());
+    assert!(v["profiles"][2]["auth_broken_since"].is_null());
+}
+
+#[test]
+fn codex_entry_dates_its_quarantine_and_its_access_token() {
+    let _home = HomeSandbox::new();
+    crate::testutil::write_codex_roster(&["dead"]);
+    let token = crate::testutil::codex_jwt(r#"{"exp":1800000000}"#);
+    crate::testutil::write_codex_store(
+        "dead",
+        &format!(r#"{{"tokens":{{"access_token":"{token}","refresh_token":"rt"}}}}"#),
+    );
+    crate::codex_auth::quarantine_for_test("dead", "reused", "rt");
+    let config = AppConfig {
+        state: AppState::default(),
+        profiles: Vec::new(),
+    };
+    let v = status_value(&config, 300_000, None, false);
+    assert_eq!(
+        v["profiles"][0]["auth_broken_since"],
+        "1970-01-01T00:00:00+00:00"
+    );
+    assert_eq!(
+        v["profiles"][0]["access_token_expires_at"],
+        "2027-01-15T08:00:00+00:00"
+    );
+}
+
+/// The new fields carry stamps and numbers, never any part of a token.
+#[test]
+fn the_login_health_fields_carry_no_token_material() {
+    let _home = HomeSandbox::new();
+    let mut p = oauth_profile("work");
+    set_expiry(&mut p, 1_800_000_000_000);
+    let mut config = AppConfig {
+        state: AppState::default(),
+        profiles: vec![p],
+    };
+    config.state.set_auth_broken(&"work".into(), true);
+    let v = status_value(&config, 300_000, None, false);
+    let entry = &v["profiles"][0];
+    for key in ["auth_broken_since", "access_token_expires_at"] {
+        let stamp = entry[key].as_str().unwrap();
+        assert!(crate::usage::iso_to_epoch_secs(stamp).is_some(), "{key}");
+    }
+    let body = v.to_string();
+    assert!(!body.contains("work-access"));
+    assert!(!body.contains("work-refresh"));
 }

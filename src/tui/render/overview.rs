@@ -30,9 +30,9 @@ use crate::format::format_pct;
 use crate::profile::{AppConfig, Profile, ProfileName};
 use crate::providers::Provider;
 use crate::usage::{
-    FetchStatus, LABEL_5H, LABEL_7D, LABEL_30D, ProfileActivity, UsageWindow, humanize_duration,
-    iso_to_epoch_secs, now_epoch_secs, now_ms, selected_next_refresh, switch_grade_kick_lifts,
-    usage_interval_ms,
+    FetchStatus, LABEL_5H, LABEL_7D, LABEL_30D, ProfileActivity, UsageWindow, burn_rate_eta,
+    humanize_duration, iso_to_epoch_secs, now_epoch_secs, now_ms, selected_next_refresh,
+    switch_grade_kick_lifts, usage_interval_ms,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -2951,25 +2951,6 @@ fn gauge_spans(pct: Option<f64>, threshold: f64, gauge_w: usize) -> Vec<Span<'st
             }
         })
         .collect()
-}
-
-/// Seconds until `current` crosses `threshold` at the given 5h-window burn
-/// `rate` (%/h, from [`App::active_burn_rate`]). Returns `None` when there's no
-/// rate yet, the rate is flat/negative, or utilization is already at/above the
-/// threshold.
-fn burn_rate_eta(rate: Option<f64>, current: f64, threshold: f64) -> Option<i64> {
-    if current >= threshold {
-        return None;
-    }
-    let rate = rate?;
-    if rate <= 0.0 {
-        return None;
-    }
-    let hours = (threshold - current) / rate;
-    if hours <= 0.0 {
-        return None;
-    }
-    Some((hours * 3600.0) as i64)
 }
 
 /// Drain color for an overview reset-countdown suffix (wide layout only).

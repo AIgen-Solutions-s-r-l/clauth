@@ -1785,3 +1785,15 @@ fn a_non_2xx_reply_with_an_unreadable_body_classifies_by_status() {
     }
     let _ = handle.join();
 }
+
+#[test]
+fn a_second_verdict_kind_keeps_the_first_quarantine_stamp() {
+    let _home = crate::testutil::HomeSandbox::new();
+    crate::testutil::write_codex_roster(&["dead"]);
+    crate::testutil::write_codex_store("dead", r#"{"tokens":{"refresh_token":"rt"}}"#);
+    mark_quarantined("dead", "lost", "2026-01-01T00:00:00Z", "rt");
+    mark_quarantined("dead", "reused", "2026-01-02T00:00:00Z", "rt");
+    let record = read_quarantine("dead").expect("a standing record");
+    assert_eq!(record.kind, "reused");
+    assert_eq!(record.at, "2026-01-01T00:00:00Z");
+}
