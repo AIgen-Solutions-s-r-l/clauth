@@ -12228,11 +12228,14 @@ fn an_auth_broken_save_keeps_the_bracket_comment_when_the_list_empties() {
         state.profiles.clear();
     })
     .expect("empty the list");
+    let back = load_app_state().expect("reload");
+    let since = back.auth_broken_since["a"];
     assert_eq!(
         std::fs::read_to_string(&path).expect("read"),
-        "profiles = [ # open\n]\nauth_broken = [\"a\"]\n"
+        format!(
+            "profiles = [ # open\n]\nauth_broken = [\"a\"]\n\n[auth_broken_since]\na = {since}\n"
+        )
     );
-    let back = load_app_state().expect("reload");
     assert_eq!(back.profiles, Vec::<ProfileName>::new(), "the list emptied");
     assert_eq!(
         back.auth_broken,
@@ -12735,5 +12738,40 @@ fn the_wiki_silk_example_parses_and_its_rules_are_written() {
     assert!(
         wiki.lines().any(|l| l == key_row),
         "wiki lacks the key-table line: {key_row}"
+    );
+}
+
+#[test]
+fn a_state_file_without_auth_broken_since_loads_and_keeps_its_flag() {
+    let state: AppState = toml::from_str("profiles = [\"a\"]\nauth_broken = [\"a\"]\n").unwrap();
+    assert!(state.is_auth_broken(&ProfileName::from("a")));
+    assert!(state.auth_broken_since.is_empty());
+}
+
+#[test]
+fn auth_broken_since_follows_a_rename_and_a_delete() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let (a, b) = (ProfileName::from("a"), ProfileName::from("b"));
+    let mut state = AppState {
+        profiles: vec![a.clone()],
+        ..AppState::default()
+    };
+    state.set_auth_broken(&a, true);
+    let since = state.auth_broken_since["a"];
+    crate::profile::save_app_state(&state).unwrap();
+
+    crate::profile::update_app_state(|s, held| s.rename_all_occurrences(&a, &b, held)).unwrap();
+    let renamed = crate::profile::load_app_state().unwrap();
+    assert_eq!(
+        renamed.auth_broken_since,
+        std::collections::BTreeMap::from([("b".to_string(), since)])
+    );
+
+    crate::profile::update_app_state(|s, held| s.remove(&b, held)).unwrap();
+    assert!(
+        crate::profile::load_app_state()
+            .unwrap()
+            .auth_broken_since
+            .is_empty()
     );
 }

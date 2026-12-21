@@ -1561,6 +1561,12 @@ pub(crate) struct AppState {
     /// `claude`); cleared on a successful refresh or `clauth login`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) auth_broken: Vec<ProfileName>,
+    /// Epoch ms at which each [`AppState::auth_broken`] member was flagged,
+    /// keyed by profile name. A member without an entry was flagged by a clauth
+    /// that did not record it. An entry speaks only while its name is in the
+    /// list: an older clauth keeps this table but clears the flag without it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) auth_broken_since: BTreeMap<String, u64>,
     /// When true, the fallback-chain auto-switch decision for the ACTIVE
     /// profile also projects its utilization (current + recent burn rate ×
     /// `min(poll interval, burn_horizon_cap_ms)`, the poll interval being the
@@ -1841,9 +1847,12 @@ impl AppState {
         let present = self.is_auth_broken(name);
         if broken && !present {
             self.auth_broken.push(name.clone());
+            self.auth_broken_since
+                .insert(name.to_string(), crate::usage::now_ms());
             true
         } else if !broken && present {
             self.auth_broken.retain(|n| n != name);
+            self.auth_broken_since.remove(name.as_str());
             true
         } else {
             false
@@ -1857,6 +1866,7 @@ impl AppState {
         self.profiles.retain(|n| n != name);
         self.fallback_chain.retain(|n| n != name);
         self.auth_broken.retain(|n| n != name);
+        self.auth_broken_since.remove(name.as_str());
         if self.active_profile.as_ref() == Some(name) {
             self.set_active(None, held);
         }
@@ -1880,6 +1890,11 @@ impl AppState {
         }
         if let Some(slot) = self.auth_broken.iter_mut().find(|n| **n == *old) {
             *slot = new.clone();
+        }
+        // The destination's own entry is stale: the stamp travels with `old`.
+        self.auth_broken_since.remove(new.as_str());
+        if let Some(since) = self.auth_broken_since.remove(old.as_str()) {
+            self.auth_broken_since.insert(new.to_string(), since);
         }
         if self.active_profile.as_ref() == Some(old) {
             self.set_active(Some(new.clone()), held);
@@ -2080,6 +2095,7 @@ impl Default for AppState {
             fallback_chain: Vec::new(),
             switch_off_when_spent: false,
             auth_broken: Vec::new(),
+            auth_broken_since: BTreeMap::new(),
             burn_aware_switching: false,
             walk_order: None,
             bell_command: None,

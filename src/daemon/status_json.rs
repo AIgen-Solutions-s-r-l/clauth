@@ -27,8 +27,9 @@ use crate::profile_json::{
     usage_cache_file, usage_windows,
 };
 use crate::usage::{
-    FetchStatus, LegKey, PlanEnd, UsageInfo, is_stuck_rate_limited, ms_to_iso, now_ms,
-    parse_plan_date, render_plan_date, selected_next_refresh, windows_maxed,
+    FetchStatus, LegKey, PlanEnd, PublishedBurn, UsageInfo, epoch_secs_to_iso,
+    is_stuck_rate_limited, ms_to_iso, now_ms, parse_plan_date, published_five_hour_burn,
+    render_plan_date, selected_next_refresh, windows_maxed,
 };
 
 /// Bump when the JSON shape changes in a way readers must branch on. 2: the
@@ -252,6 +253,29 @@ impl PlanEndEntry {
     }
 }
 
+/// A profile's 5h burn as published: the Overview's recency-weighted rate and
+/// its projected exhaustion. The whole object is `null` without a trusted rate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub(crate) struct BurnEntry {
+    /// The window the figures describe: `5h`.
+    pub(crate) window: String,
+    pub(crate) rate_pct_per_hour: f64,
+    /// When the window reaches 100% at that rate, `null` when it resets first
+    /// or is already there.
+    #[schema(required = true)]
+    pub(crate) exhausts_at: Option<String>,
+}
+
+impl BurnEntry {
+    fn of(burn: PublishedBurn) -> Self {
+        Self {
+            window: "5h".to_string(),
+            rate_pct_per_hour: burn.rate_pct_per_hour,
+            exhausts_at: burn.exhausts_at_secs.map(epoch_secs_to_iso),
+        }
+    }
+}
+
 /// One `profiles[]` entry of the published `status.json` body — the shape both
 /// the writer ([`build_profile_entries`], serialized by [`build_status`]) and
 /// the reader (`clauth list`'s table rows) derive from, so a reader's field
@@ -402,6 +426,20 @@ pub(crate) struct ProfileEntry {
     /// neither is known. Never required: an older daemon's body lacks it.
     #[serde(default)]
     pub(crate) plan_end: Option<PlanEndEntry>,
+    /// Additive: when the login was flagged `broken`; `null` when it is not,
+    /// or when the flag predates the record of it. Never required: an older
+    /// daemon's body lacks it.
+    #[serde(default)]
+    pub(crate) auth_broken_since: Option<String>,
+    /// Additive: the stored OAuth access token's expiry, the stamp alone.
+    /// `null` without a token or an expiry. Never required: an older daemon's
+    /// body lacks it.
+    #[serde(default)]
+    pub(crate) access_token_expires_at: Option<String>,
+    /// Additive: the 5h burn ([`BurnEntry`]). Never required: an older
+    /// daemon's body lacks it.
+    #[serde(default)]
+    pub(crate) burn: Option<BurnEntry>,
 }
 
 /// The per-profile entries [`build_status`] publishes — typed, so a reader
@@ -788,6 +826,14 @@ pub(crate) fn build_profile_entries(
                     percent: e.utilization,
                 });
             let credit_capped = oauth_usage.as_ref().is_some_and(UsageInfo::credit_capped);
+            // The Overview's own gate: an OAuth-leg 5h window on a plan that
+            // has one. A third-party window has no burn series.
+            let burn = oauth_usage
+                .as_ref()
+                .filter(|u| !u.no_five_hour_limit)
+                .and_then(|u| u.five_hour.as_ref())
+                .and_then(|w| published_five_hour_burn(name, w, now))
+                .map(BurnEntry::of);
             // One load for the count and its stamp: a second read could pair a
             // new count with an old date.
             let banked_resets = crate::profile_cache::claude_limit_resets_reading(name);
@@ -850,6 +896,17 @@ pub(crate) fn build_profile_entries(
                     .map(ms_to_iso),
                 disabled: p.is_disabled(),
                 plan_end,
+                auth_broken_since: config
+                    .is_auth_broken(name)
+                    .then(|| config.state.auth_broken_since.get(name.as_str()))
+                    .flatten()
+                    .map(|at| ms_to_iso(*at)),
+                access_token_expires_at: p
+                    .login_is_oauth()
+                    .then(|| p.access_token_expires_at())
+                    .flatten()
+                    .map(ms_to_iso),
+                burn,
             }
         })
         .collect()
@@ -886,6 +943,7 @@ pub(crate) fn build_codex_entries(
                 .as_ref()
                 .and_then(|u| u.limit_resets.as_ref())
                 .map(|r| r.usable);
+            let quarantine = crate::codex_auth::read_quarantine(name.as_str());
             ProfileEntry {
                 name: name.clone(),
                 active: active.is_some_and(|a| a == name),
@@ -907,7 +965,7 @@ pub(crate) fn build_codex_entries(
                 // (`codex_auth::read_quarantine`), the codex twin of the claude
                 // `auth_broken` grade; `expired` has no codex reading, since the
                 // standby leg rotates on the access token's own clock.
-                auth_status: if crate::codex_auth::read_quarantine(name.as_str()).is_some() {
+                auth_status: if quarantine.is_some() {
                     "broken"
                 } else if cached.is_some() {
                     "ok"
@@ -956,6 +1014,14 @@ pub(crate) fn build_codex_entries(
                 disabled: false,
                 // A ChatGPT plan's end is not read.
                 plan_end: None,
+                auth_broken_since: quarantine
+                    .and_then(|q| crate::usage::iso_to_epoch_secs(&q.at))
+                    .map(epoch_secs_to_iso),
+                access_token_expires_at: crate::codex_auth::read_store_auth(name.as_str())
+                    .and_then(|auth| auth.access_exp_ms())
+                    .map(ms_to_iso),
+                // No codex leg appends a usage series.
+                burn: None,
             }
         })
         .collect()

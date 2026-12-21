@@ -10675,3 +10675,47 @@ fn a_torn_store_reads_the_in_memory_chain_the_gate_stamps_from() {
         "(store unreadable, due with a chain in memory, due with none in memory)"
     );
 }
+
+/// The stamp lands on the transition into broken, a repeated flagging leaves
+/// it, and clearing the flag (a landed refresh or a re-login) removes it.
+#[test]
+fn auth_broken_since_follows_the_flag() {
+    let _home = crate::testutil::HomeSandbox::new();
+    let name = crate::profile::ProfileName::from("a");
+    crate::profile::save_app_state(&crate::profile::AppState {
+        profiles: vec![name.clone()],
+        ..crate::profile::AppState::default()
+    })
+    .unwrap();
+    let config = crate::testutil::rotation_fixture_config(&name);
+    let stamp = || {
+        crate::profile::load_app_state()
+            .unwrap()
+            .auth_broken_since
+            .get("a")
+            .copied()
+    };
+
+    let before = crate::usage::now_ms();
+    mark_auth_broken(&config, &name, true);
+    assert!(stamp().unwrap() >= before);
+
+    crate::profile::update_app_state(|state, _| {
+        state.auth_broken_since.insert("a".to_string(), 1_000);
+    })
+    .unwrap();
+    mark_auth_broken(&config, &name, true);
+    assert_eq!(stamp(), Some(1_000), "a repeated flagging must not move it");
+
+    mark_auth_broken(&config, &name, false);
+    assert_eq!(stamp(), None);
+    let dir = crate::profile::profile_dir(&name).unwrap();
+    let path = dir
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("profiles.toml");
+    let raw = std::fs::read_to_string(path).unwrap();
+    assert!(!raw.contains("auth_broken_since"), "{raw}");
+}

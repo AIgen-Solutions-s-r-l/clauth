@@ -1,9 +1,12 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::usage::{UsageInfo, UsageWindow};
+use crate::profile::ProfileName;
+use crate::usage::{UsageInfo, UsageWindow, iso_to_epoch_secs};
 
 /// One wallet reading from the per-profile balance series
 /// (`wallet_history.jsonl`): the third-party fetch leg appends one line per
@@ -124,6 +127,26 @@ pub(crate) fn compute_burn_rates_from_history(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
+    compute_burn_rates_from_history_at(
+        history,
+        windows,
+        lookback_ms,
+        min_samples,
+        gap_cut_ms,
+        now_ms,
+    )
+}
+
+/// Clock-injected body of [`compute_burn_rates_from_history`]: `now_ms` stamps
+/// the current reading.
+fn compute_burn_rates_from_history_at(
+    history: &[(u64, UsageInfo)],
+    windows: &[(&str, &UsageWindow)],
+    lookback_ms: u64,
+    min_samples: usize,
+    gap_cut_ms: u64,
+    now_ms: u64,
+) -> HashMap<String, Option<f64>> {
     let half_life_ms = (lookback_ms as f64 / 4.0).max(1.0);
 
     let mut rates = HashMap::new();
@@ -372,6 +395,104 @@ pub(crate) fn project_utilization(util_pct: f64, burn_pct_per_hour: f64, interva
     } else {
         f64::MAX
     }
+}
+
+/// Seconds until `current` crosses `threshold` at the given 5h-window burn
+/// `rate` (%/h, from [`compute_burn_rates_from_history`]). Returns `None` when
+/// there's no rate yet, the rate is flat/negative, or utilization is already
+/// at/above the threshold.
+pub(crate) fn burn_rate_eta(rate: Option<f64>, current: f64, threshold: f64) -> Option<i64> {
+    if current >= threshold {
+        return None;
+    }
+    let rate = rate?;
+    if rate <= 0.0 {
+        return None;
+    }
+    let hours = (threshold - current) / rate;
+    if hours <= 0.0 {
+        return None;
+    }
+    Some((hours * 3600.0) as i64)
+}
+
+/// Step of the clock [`published_five_hour_burn`] fits against. The status
+/// feed's entity tag ignores only `generated_at`, so a figure that moved with
+/// every build would wake every long poll and event stream once a tick.
+const PUBLISHED_BURN_STEP_MS: u64 = 60 * 1000;
+
+/// The status feed's 5h burn: the rate, and the epoch second the window is
+/// projected to reach 100%, `None` when no exhaustion lands before its reset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PublishedBurn {
+    pub(crate) rate_pct_per_hour: f64,
+    pub(crate) exhausts_at_secs: Option<i64>,
+}
+
+/// [`published_five_hour_burn`]'s inputs besides the clock step: the series
+/// file's mtime and length, and the current reading.
+type BurnKey = (Option<SystemTime>, u64, u64, u64, Option<String>);
+
+type BurnMemo = HashMap<PathBuf, (BurnKey, Option<PublishedBurn>)>;
+
+/// Last answer per series file, so a daemon tick replays a series only once it
+/// changed or the clock stepped.
+static PUBLISHED_BURNS: LazyLock<Mutex<BurnMemo>> = LazyLock::new(Mutex::default);
+
+/// `name`'s published 5h burn, off its `usage_history.jsonl` plus the current
+/// `window` reading: the Overview's rate and ETA, fitted at a clock held to
+/// [`PUBLISHED_BURN_STEP_MS`] (never before the newest sample). `None` without
+/// a trusted rate, and once the window's reset has passed.
+pub(crate) fn published_five_hour_burn(
+    name: &ProfileName,
+    window: &UsageWindow,
+    now_ms: u64,
+) -> Option<PublishedBurn> {
+    let resets_at = window.resets_at.as_deref().and_then(iso_to_epoch_secs);
+    if resets_at.is_some_and(|at| at <= (now_ms / 1000) as i64) {
+        return None;
+    }
+    let path = crate::profile::profile_history_path(name).ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let step_ms = now_ms - now_ms % PUBLISHED_BURN_STEP_MS;
+    let key: BurnKey = (
+        meta.modified().ok(),
+        meta.len(),
+        step_ms,
+        window.utilization.to_bits(),
+        window.resets_at.clone(),
+    );
+    let mut memo = PUBLISHED_BURNS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some((held, burn)) = memo.get(&path)
+        && *held == key
+    {
+        return *burn;
+    }
+    let history = crate::profile::load_usage_history(name);
+    let at_ms = history.last().map_or(step_ms, |(ts, _)| step_ms.max(*ts));
+    let rate = compute_burn_rates_from_history_at(
+        &history,
+        &[("5h", window)],
+        BURN_LOOKBACK_MS,
+        BURN_MIN_SAMPLES,
+        BURN_GAP_CUT_MS,
+        at_ms,
+    )
+    .remove("5h")
+    .flatten();
+    let burn = rate.map(|rate_pct_per_hour| {
+        let at_secs = (at_ms / 1000) as i64;
+        let eta = burn_rate_eta(Some(rate_pct_per_hour), window.utilization, 100.0)
+            .filter(|eta| resets_at.is_none_or(|reset| *eta < reset - at_secs));
+        PublishedBurn {
+            rate_pct_per_hour,
+            exhausts_at_secs: eta.map(|eta| at_secs.saturating_add(eta)),
+        }
+    });
+    memo.insert(path, (key, burn));
+    burn
 }
 
 #[cfg(test)]
