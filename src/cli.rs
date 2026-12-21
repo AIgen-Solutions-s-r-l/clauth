@@ -813,6 +813,22 @@ pub(crate) struct LoginArgs {
     /// full model id.
     #[arg(long, value_name = "ID")]
     pub(crate) model: Option<String>,
+    /// Browser login only: do not open a browser on this machine. Open the
+    /// printed link on any device and paste the `code#state` it shows; stdin
+    /// ending with no accepted code ends the login.
+    #[arg(
+        long,
+        conflicts_with_all = ["setup_token", "codex", "proxy", "base_url", "api_key"]
+    )]
+    pub(crate) no_browser: bool,
+    /// Browser login only: print newline-delimited JSON events on stdout
+    /// instead of prose, read pasted `code#state` lines on stdin, and never
+    /// prompt.
+    #[arg(
+        long,
+        conflicts_with_all = ["setup_token", "codex", "proxy", "base_url", "api_key"]
+    )]
+    pub(crate) json: bool,
 }
 
 /// `login` flags in completion order. The single source the bash/zsh/fish
@@ -828,6 +844,8 @@ pub(crate) const LOGIN_FLAGS: &[&str] = &[
     "--yes",
     "-y",
     "--model",
+    "--no-browser",
+    "--json",
 ];
 
 impl LoginArgs {

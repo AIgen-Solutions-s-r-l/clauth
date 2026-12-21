@@ -8956,8 +8956,8 @@ fn the_rotation_mirror_guards_the_item_and_login_settles_before_the_browser() {
     );
     let main = include_str!("../../src/main.rs");
     let login = main
-        .split_once("fn cmd_login(args: LoginArgs)")
-        .expect("cmd_login defined")
+        .split_once("fn cmd_login_flow(args: LoginArgs,")
+        .expect("cmd_login_flow defined")
         .1
         .split_once("\n}\n")
         .expect("cmd_login closes")

@@ -41,6 +41,7 @@ mod list;
 mod live_sessions;
 mod lock;
 mod lockorder;
+mod login_events;
 mod login_page;
 mod logline;
 mod mcp;
@@ -1640,32 +1641,75 @@ fn browser_fallback(url: &str) -> String {
     format!("\nBrowser didn't open? Use the url below to sign in\n{url}\n")
 }
 
+/// `--no-browser`'s stand-in for [`browser_fallback`]: no browser was tried,
+/// so the link is the way in rather than the fallback.
+fn no_browser_link(url: &str) -> String {
+    format!("\nOpen the url below on any device to sign in\n{url}\n")
+}
+
+/// The paste door under `--no-browser` from a piped stdin: the one way in,
+/// so the line is read on the calling thread and a stdin that ends, a blank
+/// line or a refused paste ends the login rather than leaving it waiting on a
+/// browser nobody was sent to.
+fn read_only_paste_piped(
+    reader: impl std::io::BufRead,
+    links: &oauth_login::LoginLinks,
+) -> Result<oauth_login::ManualCode> {
+    let Some(line) = read_manual_code_from(reader)? else {
+        anyhow::bail!("{}", login_events::NO_CODE_MESSAGE);
+    };
+    links
+        .parse(&line)
+        .map_err(|e| anyhow::anyhow!("{}", e.message()))
+}
+
 /// Run an OAuth login (preamble, the links, minted tokens, login summary,
 /// identity-anchor seed) and wrap it in a capture snapshot. One flow, two
 /// doors: the browser opens as today, the hosted link is printed under the
 /// fallback line, and a pasted `code#state` competes with the loopback
 /// callback — whichever lands first wins. Shared by `cmd_login`'s new and
 /// reauth OAuth arms so the two stay in lockstep.
-fn run_oauth(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
+///
+/// `no_browser` opens nothing and makes the paste door the only way in; under
+/// `--json` (`events`) the flow reports through [`run_oauth_json`] instead.
+fn run_oauth(
+    reauth: bool,
+    target: &str,
+    no_browser: bool,
+    events: Option<&login_events::LoginEvents>,
+) -> Result<actions::CaptureSnapshot> {
     use std::io::IsTerminal as _;
 
     // A test past every settle stops here: no browser opens under a test.
     if cfg!(test) {
         anyhow::bail!("the browser would open for '{target}'");
     }
+    if let Some(events) = events {
+        return run_oauth_json(no_browser, events);
+    }
     // CLI stderr: name the HTTP status too. This lands on the `errln!`
     // backstop below, a terminal with no companion log open, and a fresh login
     // failing on a 400 is the case that ruling exists for.
     let cli_err = |e: oauth_login::LoginError| anyhow::anyhow!("{}", e.cli_message());
-    if reauth {
+    if no_browser {
+        if reauth {
+            outln!("clauth: re-authenticating existing profile '{target}'...");
+        } else {
+            outln!("clauth: logging in to a new account for '{target}'...");
+        }
+    } else if reauth {
         outln!("clauth: re-authenticating existing profile '{target}', opening a browser...");
     } else {
         outln!("clauth: opening a browser to log in to a new account for '{target}'...");
     }
     let pending = oauth_login::begin_login().map_err(cli_err)?;
     let links = pending.links().clone();
-    print_browser_fallback(&links.hosted_url);
-    let _ = crate::platform::open_url(&links.browser_url);
+    if no_browser {
+        outln!("{}", no_browser_link(&links.hosted_url));
+    } else {
+        print_browser_fallback(&links.hosted_url);
+        let _ = crate::platform::open_url(&links.browser_url);
+    }
 
     let (paste_tx, paste_rx) = std::sync::mpsc::channel::<oauth_login::ManualCode>();
     let (outcome_tx, outcome_rx) =
@@ -1683,6 +1727,33 @@ fn run_oauth(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
 
     if std::io::stdin().is_terminal() {
         feed_paste_tty(&links, &paste_tx, &progress_rx)?;
+    } else if no_browser {
+        // Read off this thread, so the login's own timeout still ends a wait
+        // on a stdin that stays open and silent.
+        let (refused_tx, refused_rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(
+            move || match read_only_paste_piped(std::io::stdin().lock(), &links) {
+                Ok(code) => {
+                    let _ = paste_tx.send(code);
+                }
+                Err(e) => {
+                    let _ = refused_tx.send(e.to_string());
+                }
+            },
+        );
+        let outcome = loop {
+            if let Ok(refusal) = refused_rx.try_recv() {
+                anyhow::bail!("{refusal}");
+            }
+            match outcome_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(outcome) => break outcome,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    anyhow::bail!("the login worker ended without a result")
+                }
+            }
+        };
+        return finish_oauth(outcome.map_err(cli_err)?);
     } else {
         feed_paste_piped(links, paste_tx);
     }
@@ -1691,6 +1762,12 @@ fn run_oauth(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
         .recv()
         .map_err(|_| anyhow::anyhow!("the login worker ended without a result"))?
         .map_err(cli_err)?;
+    finish_oauth(outcome)
+}
+
+/// [`run_oauth`]'s landing once a door delivered and the exchange answered:
+/// the summary, and the snapshot the commit takes.
+fn finish_oauth(outcome: oauth_login::LoginOutcome) -> Result<actions::CaptureSnapshot> {
     outln!(
         "clauth: login complete.\n{}",
         oauth_login::login_summary(&outcome.credentials, outcome.plan.as_ref())
@@ -1702,6 +1779,108 @@ fn run_oauth(reauth: bool, target: &str) -> Result<actions::CaptureSnapshot> {
     // would anchor an account whose commit may still fail. The probe body's
     // plan rides the same snapshot for the commit's `usage_cache.json` seed.
     Ok(actions::capture_snapshot_from_outcome(outcome))
+}
+
+/// What [`run_oauth_json`]'s waiting thread hears: the login's result, or how
+/// the stdin reader ended.
+enum JsonLoginWake {
+    Outcome(Box<std::result::Result<oauth_login::LoginOutcome, oauth_login::LoginError>>),
+    PasteEnded(login_events::PasteEnd),
+}
+
+/// [`run_oauth`] under `--json`: the same login (one [`oauth_login::begin_login`],
+/// both doors, the same exchange), reported as `link` and `waiting_for_code`
+/// events, with the paste door kept open across rejected lines
+/// ([`login_events::read_pasted_codes`]). Every error comes back classified
+/// ([`login_events::tagged`]) for the `failed` event [`cmd_login_json`]
+/// writes. Never prints prose, and never the login summary: its refresh-token
+/// hash prefix is exactly what an event must not carry.
+fn run_oauth_json(
+    no_browser: bool,
+    events: &login_events::LoginEvents,
+) -> Result<actions::CaptureSnapshot> {
+    use login_events::{FailReason, LoginEvent, PasteEnd, tagged};
+    use std::time::Duration;
+
+    let login_err = |e: oauth_login::LoginError| {
+        tagged(
+            login_events::login_error_reason(&e),
+            anyhow::anyhow!("{}", e.cli_message()),
+        )
+    };
+    // Installed before the link goes out, so a driver's SIGINT or SIGTERM
+    // always lands as `failed`/`canceled` rather than a silent death.
+    let mut interrupt = login_interrupt().map_err(|e| tagged(FailReason::Error, e))?;
+    let pending = oauth_login::begin_login().map_err(login_err)?;
+    let links = pending.links().clone();
+    events.emit(&LoginEvent::Link {
+        url: &links.hosted_url,
+        state: &links.state,
+    });
+    if !no_browser {
+        let _ = crate::platform::open_url(&links.browser_url);
+    }
+
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel::<JsonLoginWake>();
+    let (paste_tx, paste_rx) = std::sync::mpsc::channel::<oauth_login::ManualCode>();
+    let outcome_tx = wake_tx.clone();
+    std::thread::spawn(move || {
+        let _ = outcome_tx.send(JsonLoginWake::Outcome(Box::new(
+            pending.run(paste_rx, |_| {}),
+        )));
+    });
+    events.emit(&LoginEvent::WaitingForCode);
+    let reader_events = events.clone();
+    std::thread::spawn(move || {
+        match login_events::read_pasted_codes(std::io::stdin().lock(), &links, &reader_events) {
+            // A late paste is never read (`run` already picked its door); the
+            // outcome says which door won, and it is the one wake left.
+            PasteEnd::Accepted(code) => {
+                let _ = paste_tx.send(code);
+            }
+            end => {
+                let _ = wake_tx.send(JsonLoginWake::PasteEnded(end));
+            }
+        }
+    });
+
+    loop {
+        match wake_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(JsonLoginWake::Outcome(outcome)) => {
+                return Ok(actions::capture_snapshot_from_outcome(
+                    (*outcome).map_err(login_err)?,
+                ));
+            }
+            Ok(JsonLoginWake::PasteEnded(PasteEnd::Eof)) if no_browser => {
+                return Err(tagged(
+                    FailReason::NoCode,
+                    anyhow::anyhow!("{}", login_events::NO_CODE_MESSAGE),
+                ));
+            }
+            Ok(JsonLoginWake::PasteEnded(PasteEnd::Failed(e))) if no_browser => {
+                return Err(tagged(
+                    FailReason::Error,
+                    anyhow::anyhow!("failed to read the code from stdin: {e}"),
+                ));
+            }
+            // The browser door is still open: the outcome decides.
+            Ok(JsonLoginWake::PasteEnded(_)) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if interrupt().is_some() {
+                    return Err(tagged(
+                        FailReason::Canceled,
+                        anyhow::anyhow!("login canceled"),
+                    ));
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(tagged(
+                    FailReason::Error,
+                    anyhow::anyhow!("the login worker ended without a result"),
+                ));
+            }
+        }
+    }
 }
 
 /// macOS, CLI: settle the bare Keychain item for the command's write and
@@ -1761,7 +1940,43 @@ fn settle_bare_item_for_cli(
 /// lands, changing nothing: it re-logs in through its proxy
 /// ([`actions::refuse_relogin_off_proxy`]).
 /// Tokens are never printed — only a sha256 prefix.
+///
+/// `--json` runs the same flow through [`cmd_login_json`], which reports it as
+/// events instead of prose.
 fn cmd_login(args: LoginArgs) -> Result<()> {
+    if args.json {
+        return cmd_login_json(args, &login_events::LoginEvents::stdout());
+    }
+    cmd_login_flow(args, None)
+}
+
+/// `clauth login <name> --json`: [`cmd_login_flow`] reporting to `events`.
+/// Whatever happens after argument parsing, exactly one `done` or `failed`
+/// is the stream's last line; a failure exits 1 with nothing more said, the
+/// event being its report.
+fn cmd_login_json(args: LoginArgs, events: &login_events::LoginEvents) -> Result<()> {
+    let result = cmd_login_flow(args, Some(events));
+    if let Err(e) = &result {
+        let (reason, message) = login_events::failure_of(e);
+        events.emit(&login_events::LoginEvent::Failed {
+            reason,
+            message: &message,
+        });
+        return Err(FailureReported.into());
+    }
+    result
+}
+
+/// [`cmd_login`]'s flow. `events` is `Some` under `--json`: no prose reaches
+/// stdout, nothing prompts, and the flow ends with `done` once the profile is
+/// written (its failure is [`cmd_login_json`]'s to report).
+fn cmd_login_flow(args: LoginArgs, events: Option<&login_events::LoginEvents>) -> Result<()> {
+    use login_events::{FailReason, tagged};
+    // Under `--json`, a refusal ahead of the flow is classified as one.
+    let refused = |e: anyhow::Error| match events {
+        Some(_) => tagged(FailReason::Refused, e),
+        None => e,
+    };
     platform::init();
     if args.codex {
         return if args.browser {
@@ -1778,15 +1993,26 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
     let target = ProfileName::from(match &route {
         LoginRoute::Reauth(existing) => existing.clone(),
         LoginRoute::New(fresh) => {
-            actions::validate_profile_name(fresh, crate::harness::Harness::Claude, None)?;
+            actions::validate_profile_name(fresh, crate::harness::Harness::Claude, None)
+                .map_err(refused)?;
             fresh.clone()
         }
     });
     let reauth = matches!(route, LoginRoute::Reauth(_));
+    if let Some(events) = events {
+        events.emit(&login_events::LoginEvent::Started {
+            profile: &target,
+            reauth,
+        });
+    }
     if reauth {
         // Ahead of every arm below, each of which may prompt or open a
         // browser before it writes.
-        actions::refuse_relogin_off_proxy(&target)?;
+        actions::refuse_relogin_off_proxy(&target).map_err(refused)?;
+    } else if events.is_some() {
+        // The capture refuses this too, before its browser trip; asked here
+        // as well so `--json` can name it a refusal.
+        actions::refuse_leftover_login(&target).map_err(refused)?;
     }
     let is_api = args.is_api_mode();
 
@@ -1811,6 +2037,12 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
     let is_alibaba = reauth
         && config.find(&target).and_then(|p| p.provider) == Some(providers::Provider::Alibaba);
     if !is_api && is_alibaba {
+        if events.is_some() {
+            return Err(refused(anyhow::anyhow!(
+                "'{target}' logs in through the Alibaba Model Studio console, which --json does \
+                 not drive; run `clauth login {target}` without --json"
+            )));
+        }
         return cmd_login_console(&target, args.model.as_deref());
     }
 
@@ -1831,7 +2063,11 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
         let landed = reauth_profile(
             &target,
             args.model.as_deref(),
-            |claimed| confirm_claimed_reauth(&target, claimed, is_api),
+            // `--json` never prompts: it proceeds as a piped stdin does.
+            |claimed| match events {
+                Some(_) => Ok(true),
+                None => confirm_claimed_reauth(&target, claimed, is_api),
+            },
             |claimed| {
                 #[cfg(target_os = "macos")]
                 {
@@ -1877,17 +2113,26 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
                         std::io::stdin().is_terminal(),
                     )
                 } else {
-                    run_oauth(true, &target)
+                    run_oauth(true, &target, args.no_browser, events)
                 }
             },
         )?;
         let Some(landed) = landed else {
+            if events.is_some() {
+                // Unreachable while `--json` answers the confirm itself.
+                return Err(tagged(
+                    FailReason::Canceled,
+                    anyhow::anyhow!("aborted. '{target}' left unchanged."),
+                ));
+            }
             outln!("clauth: aborted. '{target}' left unchanged.");
             return Ok(());
         };
         config = landed;
         let what = if is_api { "endpoint + key" } else { "tokens" };
-        outln!("clauth: re-authenticated '{target}'. Fresh {what} are in place.");
+        if events.is_none() {
+            outln!("clauth: re-authenticated '{target}'. Fresh {what} are in place.");
+        }
     } else if is_api {
         // A new API profile goes through `create_blank_profile` (the TUI's
         // path), NOT `capture_into_profile`: the latter auto-activates the
@@ -1948,15 +2193,33 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
             &target,
             prompt_created,
             args.model.as_deref(),
-            || run_oauth(false, &target),
+            || run_oauth(false, &target, args.no_browser, events),
         )?;
-        outln!("{report}");
+        if events.is_none() {
+            outln!("{report}");
+        }
     }
     // CLA-SPLIT: the sidecar outranks `credentials.json` at every switch. What
     // that costs depends on the kind, so the copy lives in one place with the
     // prompt's half ([`login_note`]). Read the post-login profile: the
     // overwrite leaves `rolling_token` untouched, so this is the same fact the
     // prompt was built from.
+    if let Some(events) = events {
+        // The note is advice, not an event: stderr, which `--json` leaves to
+        // diagnostics.
+        if let Some(note) = login_note(&target, config.find(&target), is_api) {
+            errln!("{note}");
+        }
+        // The plan as the status feed spells it, read off the profile the
+        // login just wrote.
+        let plan = config.find(&target).and_then(profile_json::tier_label);
+        events.emit(&login_events::LoginEvent::Done {
+            profile: &target,
+            reauth,
+            plan: plan.as_deref(),
+        });
+        return Ok(());
+    }
     if let Some(note) = login_note(&target, config.find(&target), is_api) {
         outln!("{note}");
     }
