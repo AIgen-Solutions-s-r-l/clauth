@@ -6041,6 +6041,7 @@ fn status_body_requires_only_what_every_supported_daemon_sends() {
         "active_codex_profile",
         "binary_removed",
         "binary_replaced",
+        "build",
         "clauth_version",
         "codex_fallback_chain",
         "codex_wrap_off",

@@ -53,6 +53,8 @@ A `clauth daemon` left running restarts itself on the new binary within seconds 
 
 A binary install on v0.17.0 or older cannot download a current release and never updates itself: replace it once with the latest binary from the releases page (or rerun the install script with `--nocargo`), and updates resume from there.
 
+> **AIgen fork build:** this fork never self-updates, whatever the saved setting and `CLAUTH_NO_UPDATE` say, because the signing key and release listing the updater trusts are upstream's and the fork publishes no releases. The Config tab's `auto-update` row reads `unavailable in this build`. `clauth --version` ends in `(aigen <short-sha>)` to tell the build apart. The steps above describe the upstream build.
+
 ## Shell completions
 
 The first TUI launch offers to install completions for your shell. bash and zsh get a `source` line appended to the rc file, asked for with `[Y/n]` first; fish writes straight into `~/.config/fish/completions/`. The answer is remembered in `~/.clauth/.completions_installed`. A declined prompt is not asked again, but the Services tab's `plugin` row keeps offering `install completions` without warning.

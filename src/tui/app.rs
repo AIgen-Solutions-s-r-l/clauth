@@ -22903,6 +22903,11 @@ fn toggle_preemptive_rotation(app: &mut App) {
 /// `CLAUTH_NO_UPDATE=1`: the persisted value is what the row edits, and the
 /// env var keeps overriding it until it goes.
 fn toggle_auto_update(app: &mut App) {
+    // A fork build never self-updates and its row reads "unavailable": the
+    // key changes nothing, so it saves nothing.
+    if update::fork_in_effect() {
+        return;
+    }
     let next = !app.config().state.update.auto_update;
     app.save_state_delta(|s, _held| s.update.auto_update = next);
     app.apply_forgets();

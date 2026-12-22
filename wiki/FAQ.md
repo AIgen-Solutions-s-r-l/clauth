@@ -24,6 +24,8 @@
 
 **How do I stop clauth updating itself?** Turn off the Config tab's `auto-update` row: every running daemon and TUI skips its checks from the next hourly one on. `CLAUTH_NO_UPDATE=1` does the same for each process that has it in its own environment. A cargo install never self-replaces anyway. [Install](Install#updates).
 
+In the AIgen fork build there is nothing to stop: it never checks for updates or replaces its binary, and the `auto-update` row reads `unavailable in this build`. `clauth --version` shows `(aigen <short-sha>)` for this build.
+
 ## When something looks wrong
 
 **An account shows 0% but I have been using it.** The 5h window opens on a real inference call, and a usage poll does not trip it. On an account the usage probe reads, each usage read is a probe, which is inference and may open the window (a plan with no 5h limit has none to open). Either the window genuinely has not started, or the reading is cached. The refresh countdown on the Overview tab turns yellow on last-known numbers and red when the last fetch failed.

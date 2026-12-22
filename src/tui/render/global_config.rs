@@ -388,6 +388,9 @@ fn row_hint(row: GlobalConfigRow, rows: RowState, tunables: RowTunables) -> Opti
         // The on-state hint names the env override plus the cadence: every
         // daemon and TUI checks hourly, reading the saved toggle before each
         // check, so an off saved here stops the next one everywhere.
+        GlobalConfigRow::AutoUpdate if crate::update::fork_in_effect() => {
+            String::from("this build never self-updates; the setting has no effect")
+        }
         GlobalConfigRow::AutoUpdate => String::from(if rows.auto_update {
             "checks for updates hourly, unless CLAUTH_NO_UPDATE=1"
         } else {
@@ -588,6 +591,16 @@ fn detail_row(
         // Never dimmed, never gated: the row edits the persisted value even
         // while `CLAUTH_NO_UPDATE=1` overrides it (the env var stays
         // authoritative until it goes, and the row renders what is saved).
+        GlobalConfigRow::AutoUpdate if crate::update::fork_in_effect() => {
+            vec![Line::from(vec![
+                arrow,
+                Span::styled(
+                    key_cell("auto-update", KEY_W, KEY_GUTTER),
+                    label_style(selected),
+                ),
+                Span::styled("unavailable in this build", theme::faint()),
+            ])]
+        }
         GlobalConfigRow::AutoUpdate => {
             vec![toggle_row(arrow, "auto-update", rows.auto_update, selected)]
         }
